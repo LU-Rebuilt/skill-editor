@@ -12,6 +12,27 @@
 
 namespace skill_editor {
 
+// What a cell holds. For a parameter that is not set, its text ends in the game's default,
+// as in "— (45)"; the editor starts there.
+struct Stored {
+    bool set = false;
+    double value = 0.0;
+};
+static Stored stored_value(const QModelIndex& index) {
+    Stored s;
+    const QString text = index.data().toString();
+    s.value = text.toDouble(&s.set);
+    if (!s.set) s.value = text.section('(', 1).chopped(text.endsWith(')') ? 1 : 0).toDouble();
+    return s;
+}
+
+static double editor_value(const QWidget* editor) {
+    if (auto* combo = qobject_cast<const QComboBox*>(editor)) return combo->currentData().toDouble();
+    if (auto* spin = qobject_cast<const QSpinBox*>(editor)) return spin->value();
+    if (auto* spin = qobject_cast<const QDoubleSpinBox*>(editor)) return spin->value();
+    return 0.0;
+}
+
 // Notes on the editor when the user types into it.
 static void mark_typing(QAbstractSpinBox* spin) {
     if (auto* line = spin->findChild<QLineEdit*>())
@@ -35,9 +56,8 @@ QWidget* ParamDelegate::createEditor(QWidget* parent,
         return QStyledItemDelegate::createEditor(parent, option, index);
 
     const QString type = param_type(index);
-    bool has_value = false;
-    const double stored = index.data().toString().toDouble(&has_value);
-    const bool whole = !has_value || stored == static_cast<int>(stored);
+    const auto [has_value, stored] = stored_value(index);
+    const bool whole = stored == static_cast<int>(stored);
 
     if (type == "bool") {
         auto* combo = new QComboBox(parent);
@@ -66,8 +86,7 @@ QWidget* ParamDelegate::createEditor(QWidget* parent,
 }
 
 void ParamDelegate::setEditorData(QWidget* editor, const QModelIndex& index) const {
-    bool has_value = false;
-    const double stored = index.data().toString().toDouble(&has_value);
+    const double stored = stored_value(index).value;
     if (auto* combo = qobject_cast<QComboBox*>(editor)) {
         combo->setCurrentIndex(std::max(0, combo->findData(stored)));
     } else if (auto* spin = qobject_cast<QSpinBox*>(editor)) {
@@ -75,32 +94,20 @@ void ParamDelegate::setEditorData(QWidget* editor, const QModelIndex& index) con
     } else if (auto* dspin = qobject_cast<QDoubleSpinBox*>(editor)) {
         dspin->setValue(stored);
     }
+    editor->setProperty("start", editor_value(editor));
 }
 
 void ParamDelegate::setModelData(QWidget* editor, QAbstractItemModel* model,
                                   const QModelIndex& index) const {
-    double value = 0.0;
-    bool touched = false;  // the user typed or picked something, even the same value
-    if (auto* combo = qobject_cast<QComboBox*>(editor)) {
-        value = combo->currentData().toDouble();
-        touched = combo->property("touched").toBool();
-    } else if (auto* spin = qobject_cast<QSpinBox*>(editor)) {
-        spin->interpretText();
-        value = spin->value();
-        touched = spin->property("touched").toBool();
-    } else if (auto* dspin = qobject_cast<QDoubleSpinBox*>(editor)) {
-        dspin->interpretText();
-        value = dspin->value();
-        touched = dspin->property("touched").toBool();
-    } else {
-        return;
-    }
+    if (auto* spin = qobject_cast<QAbstractSpinBox*>(editor)) spin->interpretText();
+    const double value = editor_value(editor);
+    const bool touched = editor->property("touched").toBool();  // typed or picked, even the same value
 
-    // Opening a cell and leaving it must not write anything. That matters most for a
-    // parameter that is not set: the game's default is not always 0.
-    bool has_value = false;
-    const double stored = index.data().toString().toDouble(&has_value);
-    if (has_value ? value == stored : (value == 0.0 && !touched)) return;
+    // Opening a cell and leaving it must not write anything. Compared with what the editor
+    // started at, because that can be less exact than what is stored.
+    const Stored stored = stored_value(index);
+    if (!touched && value == editor->property("start").toDouble()) return;
+    if (stored.set && value == stored.value) return;
 
     if (value == static_cast<int>(value))
         model->setData(index, QString::number(static_cast<int>(value)));

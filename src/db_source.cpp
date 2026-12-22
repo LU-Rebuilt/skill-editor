@@ -904,8 +904,13 @@ static BehaviorSchema& schema() {
                                               p["type"].get<std::string>()});
                         dyn.push_back(std::move(dd));
                     } else {
+                        std::string unset;
+                        if (p.contains("required"))
+                            unset = p["required"].is_string() ? "required with " + p["required"].get<std::string>() : "required";
+                        else if (p.contains("default"))
+                            unset = p["default"].is_string() ? p["default"].get<std::string>() : p["default"].dump();
                         params.push_back({p["name"].get<std::string>(),
-                                          p["type"].get<std::string>()});
+                                          p["type"].get<std::string>(), unset});
                         if (p.value("back_ref", false))
                             s.back_refs.emplace_back(template_id,
                                                      p["name"].get<std::string>());

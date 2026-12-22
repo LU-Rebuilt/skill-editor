@@ -262,13 +262,14 @@ void NodeEditor::show_behavior(int behavior_id, const CdClientData& data, int cu
         std::string type;
         bool is_dynamic = false;
         bool known = true;  // in the schema
+        std::string unset;  // see ParamDef
     };
     std::vector<ParamEntry> param_list;
     std::unordered_set<std::string> shown;
 
     // 1. Static schema params
     for (const auto& pd : schema) {
-        param_list.push_back({pd.name, pd.type, false});
+        param_list.push_back({pd.name, pd.type, false, true, pd.unset});
         shown.insert(pd.name);
     }
 
@@ -354,7 +355,14 @@ void NodeEditor::show_behavior(int behavior_id, const CdClientData& data, int cu
                 val_item->setData(Qt::UserRole, ref_id);
             }
         } else {
-            val_item->setText("—");
+            const QString unset = QString::fromStdString(entry.unset);
+            val_item->setText(unset.isEmpty() ? QString("—") : QString("— (%1)").arg(unset));
+            if (unset == "required")
+                val_item->setToolTip("Not set. The game needs it and logs a message without it.");
+            else if (unset.startsWith("required with "))
+                val_item->setToolTip(QString("Not set. The game only needs it when %1 is on.").arg(unset.mid(14)));
+            else if (!unset.isEmpty())
+                val_item->setToolTip(QString("Not set. The game then uses %1.").arg(unset));
             val_item->setForeground(QColor(80, 85, 95));
         }
 

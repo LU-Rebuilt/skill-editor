@@ -146,6 +146,7 @@ static void test_references() {
     CHECK(param_ref(2, "angle") == ParamRef::None);
     CHECK(param_type(2, "include_faction_1") == "int");
     CHECK(param_type(17, "strength") == "float");
+    CHECK(param_type(44, "charge_time") == "bool");
     CHECK(param_type(24, "faction_list") == "int");
     CHECK(param_type(17, "nonsense").empty());
 }
@@ -335,6 +336,11 @@ static void test_value_editors() {
     for (const char* type : {"int", "float", "bool", "behavior"})
         for (const char* text : {"—", "0", "1", "-1", "7", "2.5000", "-0.2618"})
             CHECK(commit(type, text) == text);
+    CHECK(commit("bool", "— (1)") == "— (1)");
+    CHECK(commit("float", "— (4.4)") == "— (4.4)");
+    CHECK(commit("int", "— (-2147483648)") == "— (-2147483648)");
+    CHECK(commit("int", "5000000") == "5000000");  // outside the editor's range
+    CHECK(commit("float", "— (required)") == "— (required)");
     auto type_in = [](const char* text) {
         return [text](QWidget* w) {
             auto* line = w->findChild<QLineEdit*>();
@@ -343,8 +349,17 @@ static void test_value_editors() {
         };
     };
     CHECK(commit("int", "5", type_in("8")) == "8");
+    CHECK(commit("int", "5000000", type_in("999999")) == "999999");
+    CHECK(commit("float", "— (required with check_range)") == "— (required with check_range)");
     CHECK(commit("int", "2.5000", type_in("3.25")) == "3.2500");
     CHECK(commit("float", "—", type_in("0")) == "0");  // 0 on purpose
+    CHECK(commit("int", "— (100)", type_in("100")) == "100");
+    CHECK(commit("bool", "— (1)", [](QWidget* w) {
+        auto* c = qobject_cast<QComboBox*>(w);
+        CHECK(c->currentIndex() == 1);  // starts at the game's default
+        c->setCurrentIndex(0);
+        emit c->activated(0);
+    }) == "0");
     CHECK(commit("bool", "-1", [](QWidget* w) {
         auto* c = qobject_cast<QComboBox*>(w);
         c->setCurrentIndex(0);

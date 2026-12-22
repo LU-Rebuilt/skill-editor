@@ -70,6 +70,8 @@ To customize the schema, place your own `behavior_schema.json` next to the execu
 **Parameter types:** `float`, `int`, `behavior` (reference to another behavior), `string`
 
 **Special fields:**
+- `default` — what the 1.10.64 client uses when the parameter is missing; shown in gray, as in "— (45)". It can also name another parameter whose value is used
+- `required: true` — the client logs a message when the parameter is missing; `required: "check_range"` — only when that parameter is on
 - `back_ref: true` — the parameter names a behavior elsewhere in the skill, such as the Start an End belongs to (shown as a dashed line in the graph)
 - `prefix` — dynamic parameter: matches any column starting with this prefix
 - `group` — paired dynamic parameters that repeat together

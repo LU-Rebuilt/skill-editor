@@ -117,6 +117,9 @@ std::string param_type(int template_id, const std::string& param_name);
 struct ParamDef {
     std::string name;
     std::string type;   // "int", "float", "bool", "behavior"
+    std::string unset;  // what the 1.10.64 client uses when it is missing: a number,
+                        // another parameter's name, "required", "required with X" (when X
+                        // is on), or empty if not known
 };
 
 // A single member of a dynamic parameter group.

@@ -3,17 +3,17 @@
     "AirMovement": {
       "template_id": 56,
       "params": [
-        {"name": "ground_action", "type": "behavior"},
-        {"name": "hit_action", "type": "behavior"},
-        {"name": "hit_action_enemy", "type": "behavior"},
-        {"name": "timeout_action", "type": "behavior"},
-        {"name": "goto_target", "type": "bool"},
-        {"name": "use_collision_delay", "type": "bool"},
-        {"name": "x_velocity", "type": "float"},
-        {"name": "y_velocity", "type": "float"},
-        {"name": "z_velocity", "type": "float"},
-        {"name": "timeout_ms", "type": "int"},
-        {"name": "gravity_scale", "type": "float"},
+        {"name": "ground_action", "type": "behavior", "default": 0},
+        {"name": "hit_action", "type": "behavior", "default": 0},
+        {"name": "hit_action_enemy", "type": "behavior", "default": 0},
+        {"name": "timeout_action", "type": "behavior", "default": 0},
+        {"name": "goto_target", "type": "bool", "default": 0},
+        {"name": "use_collision_delay", "type": "bool", "default": 0},
+        {"name": "x_velocity", "type": "float", "default": 0},
+        {"name": "y_velocity", "type": "float", "default": 0},
+        {"name": "z_velocity", "type": "float", "default": 0},
+        {"name": "timeout_ms", "type": "int", "default": 0},
+        {"name": "gravity_scale", "type": "float", "default": 1},
         {"name": "stop_input", "type": "bool"},
         {"name": "move_target", "type": "bool"}
       ]
@@ -21,8 +21,8 @@
     "AlterChainDelay": {
       "template_id": 47,
       "params": [
-        {"name": "chain_action", "type": "behavior", "back_ref": true},
-        {"name": "new_delay", "type": "float"},
+        {"name": "chain_action", "type": "behavior", "back_ref": true, "required": true},
+        {"name": "new_delay", "type": "float", "default": 0.5},
         {"name": "target", "type": "bool"}
       ]
     },
@@ -30,8 +30,8 @@
       "template_id": 42,
       "params": [
         {"name": "action", "type": "behavior"},
-        {"name": "amount", "type": "float"},
-        {"name": "add", "type": "bool"},
+        {"name": "amount", "type": "float", "required": true},
+        {"name": "add", "type": "bool", "default": 1},
         {"name": "cooldown_group", "type": "int"}
       ]
     },
@@ -46,18 +46,18 @@
       "params": [
         {"prefix": "ignore_faction", "type": "int"},
         {"prefix": "include_faction", "type": "int"},
-        {"name": "action", "type": "behavior"},
-        {"name": "max targets", "type": "int"},
-        {"name": "radius", "type": "float"},
-        {"name": "target_enemy", "type": "bool"},
-        {"name": "target_friend", "type": "bool"},
-        {"name": "target_self", "type": "bool"},
-        {"name": "target_team", "type": "bool"},
-        {"name": "use_target_as_caster", "type": "bool"},
-        {"name": "use_target_position", "type": "bool"},
-        {"name": "offset_x", "type": "float"},
-        {"name": "offset_y", "type": "float"},
-        {"name": "offset_z", "type": "float"}
+        {"name": "action", "type": "behavior", "required": true},
+        {"name": "max targets", "type": "int", "default": 100},
+        {"name": "radius", "type": "float", "required": true},
+        {"name": "target_enemy", "type": "bool", "default": 0},
+        {"name": "target_friend", "type": "bool", "default": 0},
+        {"name": "target_self", "type": "bool", "default": 0},
+        {"name": "target_team", "type": "bool", "default": 0},
+        {"name": "use_target_as_caster", "type": "bool", "default": 0},
+        {"name": "use_target_position", "type": "bool", "default": 0},
+        {"name": "offset_x", "type": "float", "default": 0},
+        {"name": "offset_y", "type": "float", "default": 0},
+        {"name": "offset_z", "type": "float", "default": 0}
       ]
     },
     "ApplyBuff": {
@@ -82,71 +82,71 @@
     "AttackDelay": {
       "template_id": 18,
       "params": [
-        {"name": "action", "type": "behavior"},
-        {"name": "delay", "type": "float"},
-        {"name": "ignore_interrupts", "type": "bool"},
-        {"name": "num_intervals", "type": "int"}
+        {"name": "action", "type": "behavior", "required": true},
+        {"name": "delay", "type": "float", "required": true},
+        {"name": "ignore_interrupts", "type": "bool", "default": 0},
+        {"name": "num_intervals", "type": "int", "default": 1}
       ]
     },
     "BasicAttack": {
       "template_id": 1,
       "params": [
-        {"name": "on_success", "type": "behavior"},
-        {"name": "on_fail_armor", "type": "behavior"},
-        {"name": "on_fail_blocked", "type": "behavior"},
-        {"name": "on_fail_immune", "type": "behavior"},
-        {"name": "dir_angle_xz", "type": "float"},
-        {"name": "dir_angle_y", "type": "float"},
-        {"name": "dir_force", "type": "float"},
-        {"name": "dont_apply_immune", "type": "bool"},
-        {"name": "max damage", "type": "int"},
-        {"name": "min damage", "type": "int"},
-        {"name": "use_caster_velocity", "type": "bool"},
-        {"name": "velocity_multiplier", "type": "float"},
+        {"name": "on_success", "type": "behavior", "default": 0},
+        {"name": "on_fail_armor", "type": "behavior", "default": 0},
+        {"name": "on_fail_blocked", "type": "behavior", "default": 0},
+        {"name": "on_fail_immune", "type": "behavior", "default": 0},
+        {"name": "dir_angle_xz", "type": "float", "default": 0},
+        {"name": "dir_angle_y", "type": "float", "default": 0},
+        {"name": "dir_force", "type": "float", "default": 7},
+        {"name": "dont_apply_immune", "type": "bool", "default": 0},
+        {"name": "max damage", "type": "int", "default": 1},
+        {"name": "min damage", "type": "int", "default": 1},
+        {"name": "use_caster_velocity", "type": "bool", "default": 0},
+        {"name": "velocity_multiplier", "type": "float", "default": 1},
         {"name": "radius", "type": "float"}
       ]
     },
     "Block": {
       "template_id": 53,
       "params": [
-        {"name": "block_damage", "type": "bool"},
-        {"name": "block_knockbacks", "type": "bool"},
-        {"name": "block_stuns", "type": "bool"},
-        {"name": "break_action", "type": "behavior"},
-        {"name": "num_attacks_can_block", "type": "int"}
+        {"name": "block_damage", "type": "bool", "default": 1},
+        {"name": "block_knockbacks", "type": "bool", "default": 0},
+        {"name": "block_stuns", "type": "bool", "default": 0},
+        {"name": "break_action", "type": "behavior", "default": 0},
+        {"name": "num_attacks_can_block", "type": "int", "default": -1}
       ]
     },
     "Buff": {
       "template_id": 30,
       "params": [
-        {"name": "armor", "type": "int"},
-        {"name": "attack_speed", "type": "float"},
-        {"name": "imag", "type": "int"},
-        {"name": "life", "type": "int"},
-        {"name": "run_speed", "type": "float"},
+        {"name": "armor", "type": "int", "default": 0},
+        {"name": "attack_speed", "type": "float", "default": 0},
+        {"name": "imag", "type": "int", "default": 0},
+        {"name": "life", "type": "int", "default": 0},
+        {"name": "run_speed", "type": "float", "default": 0},
         {"name": "brain", "type": "int"}
       ]
     },
     "Camera": {
       "template_id": 48,
       "params": [
-        {"name": "lock_camera", "type": "bool"},
-        {"name": "lookat_relative", "type": "bool"},
-        {"name": "lookat_x", "type": "float"},
-        {"name": "lookat_y", "type": "float"},
-        {"name": "lookat_z", "type": "float"},
-        {"name": "pos_relative", "type": "bool"},
-        {"name": "pos_x", "type": "float"},
-        {"name": "pos_y", "type": "float"},
-        {"name": "pos_z", "type": "float"}
+        {"name": "lock_camera", "type": "bool", "default": 1},
+        {"name": "lookat_relative", "type": "bool", "default": 1},
+        {"name": "lookat_x", "type": "float", "default": 0},
+        {"name": "lookat_y", "type": "float", "default": 0},
+        {"name": "lookat_z", "type": "float", "default": 0},
+        {"name": "pos_relative", "type": "bool", "default": 1},
+        {"name": "pos_x", "type": "float", "default": 0},
+        {"name": "pos_y", "type": "float", "default": 0},
+        {"name": "pos_z", "type": "float", "default": 0}
       ]
     },
     "Car Boost": {
       "template_id": 19,
       "params": [
-        {"name": "action", "type": "behavior"},
-        {"name": "action_failed", "type": "behavior"},
-        {"name": "time", "type": "float"},
+        {"name": "action", "type": "behavior", "required": true},
+        {"name": "action_failed", "type": "behavior", "default": 0},
+        {"name": "time", "type": "float", "required": true},
         {"name": "active", "type": "bool"}
       ]
     },
@@ -154,24 +154,24 @@
       "template_id": 38,
       "params": [
         {"prefix": "behavior ", "type": "behavior"},
-        {"name": "chain_delay", "type": "float"}
+        {"name": "chain_delay", "type": "float", "default": 0.5}
       ]
     },
     "ChangeIdleFlags": {
       "template_id": 36,
       "params": [
-        {"name": "flags_off", "type": "int"},
-        {"name": "flags_on", "type": "int"}
+        {"name": "flags_off", "type": "int", "default": 0},
+        {"name": "flags_on", "type": "int", "default": 0}
       ]
     },
     "ChangeOrientation": {
       "template_id": 39,
       "params": [
-        {"name": "angle", "type": "float"},
-        {"name": "orient_caster", "type": "bool"},
-        {"name": "relative", "type": "bool"},
-        {"name": "to_angle", "type": "bool"},
-        {"name": "to_target", "type": "bool"},
+        {"name": "angle", "type": "float", "default": 0},
+        {"name": "orient_caster", "type": "bool", "default": 1},
+        {"name": "relative", "type": "bool", "default": 0},
+        {"name": "to_angle", "type": "bool", "default": 0},
+        {"name": "to_target", "type": "bool", "default": 1},
         {"name": "to_point", "type": "bool"},
         {"name": "duration", "type": "float"}
       ]
@@ -179,84 +179,84 @@
     "ChargeUp": {
       "template_id": 43,
       "params": [
-        {"name": "action", "type": "behavior"},
-        {"name": "max_duration", "type": "float"}
+        {"name": "action", "type": "behavior", "required": true},
+        {"name": "max_duration", "type": "float", "default": 0}
       ]
     },
     "ClearTarget": {
       "template_id": 62,
       "params": [
-        {"name": "action", "type": "behavior"},
-        {"name": "clear_if_caster", "type": "bool"}
+        {"name": "action", "type": "behavior", "required": true},
+        {"name": "clear_if_caster", "type": "bool", "default": 0}
       ]
     },
     "Consume Item": {
       "template_id": 33,
       "params": [
-        {"name": "action_consumed", "type": "behavior"},
-        {"name": "action_not_consumed", "type": "behavior"},
-        {"name": "consume_lot", "type": "int"},
-        {"name": "num_to_consume", "type": "int"}
+        {"name": "action_consumed", "type": "behavior", "required": true},
+        {"name": "action_not_consumed", "type": "behavior", "default": 0},
+        {"name": "consume_lot", "type": "int", "required": true},
+        {"name": "num_to_consume", "type": "int", "default": 0}
       ]
     },
     "Damage Absorption": {
       "template_id": 11,
       "params": [
-        {"name": "absorb_amount", "type": "int"}
+        {"name": "absorb_amount", "type": "int", "default": 0}
       ]
     },
     "DamageReduction": {
       "template_id": 60,
       "params": [
-        {"name": "reduction_amount", "type": "int"}
+        {"name": "reduction_amount", "type": "int", "required": true}
       ]
     },
     "DarkInspiration": {
       "template_id": 24,
       "params": [
-        {"name": "action", "type": "behavior"},
-        {"name": "faction_list", "type": "int"},
+        {"name": "action", "type": "behavior", "required": true},
+        {"name": "faction_list", "type": "int", "required": true},
         {"prefix": "faction_list", "type": "int"}
       ]
     },
     "Duration": {
       "template_id": 16,
       "params": [
-        {"name": "action", "type": "behavior"},
-        {"name": "duration", "type": "float"},
-        {"name": "originator_is_owner", "type": "bool"},
-        {"name": "target_caster", "type": "bool"}
+        {"name": "action", "type": "behavior", "required": true},
+        {"name": "duration", "type": "float", "required": true},
+        {"name": "originator_is_owner", "type": "bool", "default": 0},
+        {"name": "target_caster", "type": "bool", "default": 0}
       ]
     },
     "End": {
       "template_id": 46,
       "params": [
-        {"name": "start_action", "type": "behavior", "back_ref": true},
-        {"name": "use_target", "type": "bool"}
+        {"name": "start_action", "type": "behavior", "back_ref": true, "required": true},
+        {"name": "use_target", "type": "bool", "default": 0}
       ]
     },
     "FallSpeed": {
       "template_id": 20,
       "params": [
-        {"name": "percent_slowed", "type": "float"}
+        {"name": "percent_slowed", "type": "float", "required": true}
       ]
     },
     "ForceMovement": {
       "template_id": 40,
       "params": [
-        {"name": "hit_action", "type": "behavior"},
-        {"name": "hit_action_enemy", "type": "behavior"},
-        {"name": "hit_action_faction", "type": "behavior"},
-        {"name": "timeout_action", "type": "behavior"},
-        {"name": "collide_with_faction", "type": "int"},
-        {"name": "duration", "type": "float"},
-        {"name": "forward", "type": "float"},
-        {"name": "ignore_projectile_collision", "type": "bool"},
-        {"name": "left", "type": "float"},
-        {"name": "move_target", "type": "bool"},
+        {"name": "hit_action", "type": "behavior", "default": 0},
+        {"name": "hit_action_enemy", "type": "behavior", "default": 0},
+        {"name": "hit_action_faction", "type": "behavior", "default": 0},
+        {"name": "timeout_action", "type": "behavior", "default": 0},
+        {"name": "collide_with_faction", "type": "int", "default": -2147483648},
+        {"name": "duration", "type": "float", "default": 0},
+        {"name": "forward", "type": "float", "default": 0},
+        {"name": "ignore_projectile_collision", "type": "bool", "default": 0},
+        {"name": "left", "type": "float", "default": 0},
+        {"name": "move_target", "type": "bool", "default": 0},
         {"name": "relative", "type": "bool"},
-        {"name": "yaw", "type": "float"},
-        {"name": "yaw_abs", "type": "float"}
+        {"name": "yaw", "type": "float", "default": 0},
+        {"name": "yaw_abs", "type": "float", "default": 0}
       ]
     },
     "Grab": {
@@ -270,13 +270,13 @@
     "Heal": {
       "template_id": 5,
       "params": [
-        {"name": "health", "type": "int"}
+        {"name": "health", "type": "int", "required": true}
       ]
     },
     "Imagination": {
       "template_id": 13,
       "params": [
-        {"name": "imagination", "type": "int"}
+        {"name": "imagination", "type": "int", "required": true}
       ]
     },
     "ImitationSkunkStink": {
@@ -288,29 +288,29 @@
     "Immunity": {
       "template_id": 9,
       "params": [
-        {"name": "immune_basic_attack", "type": "bool"},
-        {"name": "immune_damage_over_time", "type": "bool"},
-        {"name": "immune_imagination_gain", "type": "bool"},
-        {"name": "immune_imagination_loss", "type": "bool"},
-        {"name": "immune_interrupt", "type": "bool"},
-        {"name": "immune_knockback", "type": "bool"},
-        {"name": "immune_pulltopoint", "type": "bool"},
-        {"name": "immune_quickbuild_interrupts", "type": "bool"},
-        {"name": "immune_speed", "type": "bool"},
-        {"name": "immune_stun_attack", "type": "bool"},
-        {"name": "immune_stun_equip", "type": "bool"},
-        {"name": "immune_stun_interact", "type": "bool"},
-        {"name": "immune_stun_move", "type": "bool"},
-        {"name": "immune_stun_rotate", "type": "bool"}
+        {"name": "immune_basic_attack", "type": "bool", "default": 0},
+        {"name": "immune_damage_over_time", "type": "bool", "default": 0},
+        {"name": "immune_imagination_gain", "type": "bool", "default": 0},
+        {"name": "immune_imagination_loss", "type": "bool", "default": 0},
+        {"name": "immune_interrupt", "type": "bool", "default": 0},
+        {"name": "immune_knockback", "type": "bool", "default": 0},
+        {"name": "immune_pulltopoint", "type": "bool", "default": 0},
+        {"name": "immune_quickbuild_interrupts", "type": "bool", "default": 0},
+        {"name": "immune_speed", "type": "bool", "default": 0},
+        {"name": "immune_stun_attack", "type": "bool", "default": 0},
+        {"name": "immune_stun_equip", "type": "bool", "default": 0},
+        {"name": "immune_stun_interact", "type": "bool", "default": 0},
+        {"name": "immune_stun_move", "type": "bool", "default": 0},
+        {"name": "immune_stun_rotate", "type": "bool", "default": 0}
       ]
     },
     "Interrupt": {
       "template_id": 41,
       "params": [
-        {"name": "interrupt_attack", "type": "bool"},
-        {"name": "interrupt_block", "type": "bool"},
-        {"name": "interrupt_charge", "type": "bool"},
-        {"name": "target", "type": "bool"}
+        {"name": "interrupt_attack", "type": "bool", "default": 0},
+        {"name": "interrupt_block", "type": "bool", "default": 0},
+        {"name": "interrupt_charge", "type": "bool", "default": 0},
+        {"name": "target", "type": "bool", "default": 1}
       ]
     },
     "Jetpack": {
@@ -327,26 +327,26 @@
     "Knockback": {
       "template_id": 17,
       "params": [
-        {"name": "angle", "type": "float"},
-        {"name": "caster", "type": "bool"},
-        {"name": "ignore_self", "type": "bool"},
-        {"name": "relative", "type": "bool"},
-        {"name": "strength", "type": "float"},
-        {"name": "time_ms", "type": "int"}
+        {"name": "angle", "type": "float", "default": 0},
+        {"name": "caster", "type": "bool", "default": 0},
+        {"name": "ignore_self", "type": "bool", "default": 1},
+        {"name": "relative", "type": "bool", "default": 0},
+        {"name": "strength", "type": "float", "required": true},
+        {"name": "time_ms", "type": "int", "default": 0}
       ]
     },
     "LayBrick": {
       "template_id": 28,
       "params": [
-        {"name": "forceflat", "type": "bool"},
-        {"name": "forcelay", "type": "bool"},
-        {"name": "forcestack", "type": "bool"},
-        {"name": "maxbricks", "type": "int"},
-        {"name": "offset_forward", "type": "float"},
-        {"name": "offset_up", "type": "float"},
-        {"name": "templateID", "type": "int"},
-        {"name": "distance", "type": "float"},
-        {"name": "duration", "type": "float"}
+        {"name": "forceflat", "type": "bool", "default": 0},
+        {"name": "forcelay", "type": "bool", "default": 0},
+        {"name": "forcestack", "type": "bool", "default": 0},
+        {"name": "maxbricks", "type": "int", "default": 6},
+        {"name": "offset_forward", "type": "float", "default": 3.6},
+        {"name": "offset_up", "type": "float", "default": 0.9},
+        {"name": "templateID", "type": "int", "default": -1},
+        {"name": "distance", "type": "float", "default": 0},
+        {"name": "duration", "type": "float", "default": 10}
       ]
     },
     "LootBuff": {
@@ -371,22 +371,22 @@
     "Movement Switch": {
       "template_id": 6,
       "params": [
-        {"name": "air_action", "type": "behavior"},
-        {"name": "double_jump_action", "type": "behavior"},
-        {"name": "falling_action", "type": "behavior"},
-        {"name": "ground_action", "type": "behavior"},
-        {"name": "jetpack_action", "type": "behavior"},
-        {"name": "jump_action", "type": "behavior"},
-        {"name": "moving_action", "type": "behavior"}
+        {"name": "air_action", "type": "behavior", "default": "ground_action"},
+        {"name": "double_jump_action", "type": "behavior", "default": "ground_action"},
+        {"name": "falling_action", "type": "behavior", "default": "ground_action"},
+        {"name": "ground_action", "type": "behavior", "required": true},
+        {"name": "jetpack_action", "type": "behavior", "default": "ground_action"},
+        {"name": "jump_action", "type": "behavior", "default": "ground_action"},
+        {"name": "moving_action", "type": "behavior", "default": "ground_action"}
       ]
     },
     "NPC Combat Skill": {
       "template_id": 52,
       "params": [
         {"prefix": "behavior ", "type": "behavior"},
-        {"name": "npc skill time", "type": "float"},
-        {"name": "max range", "type": "float"},
-        {"name": "min range", "type": "float"}
+        {"name": "npc skill time", "type": "float", "default": 0},
+        {"name": "max range", "type": "float", "required": true},
+        {"name": "min range", "type": "float", "default": 0}
       ]
     },
     "Over Time": {
@@ -404,26 +404,26 @@
     "ProjectileAttack": {
       "template_id": 4,
       "params": [
-        {"name": "LOT_ID", "type": "int"},
-        {"name": "clear_provided_target", "type": "bool"},
-        {"name": "max_distance", "type": "float"},
-        {"name": "no_ally_check", "type": "bool"},
-        {"name": "notify_target", "type": "bool"},
-        {"name": "offset_x", "type": "float"},
-        {"name": "offset_y", "type": "float"},
-        {"name": "offset_z", "type": "float"},
-        {"name": "projectile_speed", "type": "float"},
-        {"name": "projectile_type", "type": "int"},
-        {"name": "rotate_x_degrees", "type": "float"},
-        {"name": "spread_angle", "type": "float"},
-        {"name": "spread_count", "type": "int"},
-        {"name": "spread_z_load_fudge", "type": "float"},
-        {"name": "track_radius", "type": "float"},
-        {"name": "track_target", "type": "bool"},
-        {"name": "unauth_impact", "type": "bool"},
-        {"name": "use_high_arc", "type": "bool"},
-        {"name": "use_mouseposit", "type": "bool"},
-        {"name": "use_prediction", "type": "bool"}
+        {"name": "LOT_ID", "type": "int", "required": true},
+        {"name": "clear_provided_target", "type": "bool", "default": 0},
+        {"name": "max_distance", "type": "float", "default": 150},
+        {"name": "no_ally_check", "type": "bool", "default": 0},
+        {"name": "notify_target", "type": "bool", "default": 0},
+        {"name": "offset_x", "type": "float", "default": 0},
+        {"name": "offset_y", "type": "float", "default": 3},
+        {"name": "offset_z", "type": "float", "default": 0},
+        {"name": "projectile_speed", "type": "float", "required": true},
+        {"name": "projectile_type", "type": "int", "required": true},
+        {"name": "rotate_x_degrees", "type": "float", "default": 0},
+        {"name": "spread_angle", "type": "float", "default": 45},
+        {"name": "spread_count", "type": "int", "default": 0},
+        {"name": "spread_z_load_fudge", "type": "float", "default": 0},
+        {"name": "track_radius", "type": "float", "default": 5},
+        {"name": "track_target", "type": "bool", "default": 0},
+        {"name": "unauth_impact", "type": "bool", "default": 1},
+        {"name": "use_high_arc", "type": "bool", "default": 1},
+        {"name": "use_mouseposit", "type": "bool", "default": 0},
+        {"name": "use_prediction", "type": "bool", "default": 0}
       ]
     },
     "PropertyTeleport": {
@@ -437,27 +437,27 @@
       "template_id": 58,
       "params": [
         {"name": "action", "type": "behavior"},
-        {"name": "distance_offset", "type": "float"},
-        {"name": "arc_height", "type": "float"}
+        {"name": "distance_offset", "type": "float", "default": 0},
+        {"name": "arc_height", "type": "float", "default": 10}
       ]
     },
     "RemoveBuff": {
       "template_id": 49,
       "params": [
-        {"name": "buff_id", "type": "int"},
-        {"name": "remove_immunity", "type": "bool"}
+        {"name": "buff_id", "type": "int", "required": true},
+        {"name": "remove_immunity", "type": "bool", "default": 0}
       ]
     },
     "RepairArmor": {
       "template_id": 22,
       "params": [
-        {"name": "armor", "type": "int"}
+        {"name": "armor", "type": "int", "required": true}
       ]
     },
     "Skill Event": {
       "template_id": 32,
       "params": [
-        {"name": "target_caster", "type": "bool"}
+        {"name": "target_caster", "type": "bool", "default": 0}
       ]
     },
     "SkillCastFailed": {
@@ -498,52 +498,52 @@
     "Speed": {
       "template_id": 23,
       "params": [
-        {"name": "affects_caster", "type": "bool"},
-        {"name": "attack_speed", "type": "float"},
-        {"name": "run_speed", "type": "float"}
+        {"name": "affects_caster", "type": "bool", "default": 0},
+        {"name": "attack_speed", "type": "float", "default": 0},
+        {"name": "run_speed", "type": "float", "default": 0}
       ]
     },
     "Start": {
       "template_id": 45,
       "params": [
-        {"name": "action", "type": "behavior"},
-        {"name": "use_target", "type": "bool"}
+        {"name": "action", "type": "behavior", "required": true},
+        {"name": "use_target", "type": "bool", "default": 0}
       ]
     },
     "Stun": {
       "template_id": 15,
       "params": [
-        {"name": "cant_attack", "type": "bool"},
-        {"name": "cant_equip", "type": "bool"},
-        {"name": "cant_interact", "type": "bool"},
-        {"name": "cant_jump", "type": "bool"},
-        {"name": "cant_move", "type": "bool"},
-        {"name": "cant_turn", "type": "bool"},
-        {"name": "cant_use_item", "type": "bool"},
-        {"name": "ignore_immunity", "type": "bool"},
-        {"name": "stun_caster", "type": "bool"},
+        {"name": "cant_attack", "type": "bool", "default": 1},
+        {"name": "cant_equip", "type": "bool", "default": 1},
+        {"name": "cant_interact", "type": "bool", "default": 1},
+        {"name": "cant_jump", "type": "bool", "default": 1},
+        {"name": "cant_move", "type": "bool", "default": 1},
+        {"name": "cant_turn", "type": "bool", "default": 1},
+        {"name": "cant_use_item", "type": "bool", "default": 1},
+        {"name": "ignore_immunity", "type": "bool", "default": 0},
+        {"name": "stun_caster", "type": "bool", "default": 0},
         {"name": "dont_terminate_interact", "type": "bool"}
       ]
     },
     "Switch": {
       "template_id": 29,
       "params": [
-        {"name": "action_false", "type": "behavior"},
-        {"name": "action_true", "type": "behavior"},
-        {"name": "distance", "type": "float"},
+        {"name": "action_false", "type": "behavior", "default": 0},
+        {"name": "action_true", "type": "behavior", "default": 0},
+        {"name": "distance", "type": "float", "default": -1},
         {"name": "faction", "type": "int"},
         {"prefix": "faction", "type": "int"},
-        {"name": "imagination", "type": "int"},
-        {"name": "isEnemyFaction", "type": "bool"},
-        {"name": "target_has_buff", "type": "int"}
+        {"name": "imagination", "type": "int", "default": 0},
+        {"name": "isEnemyFaction", "type": "bool", "default": 0},
+        {"name": "target_has_buff", "type": "int", "default": -1}
       ]
     },
     "SwitchMultiple": {
       "template_id": 44,
       "params": [
         {"group": [{"prefix": "behavior ", "type": "behavior"}, {"prefix": "value ", "type": "float"}]},
-        {"name": "charge_time", "type": "float"},
-        {"name": "distance_to_target", "type": "float"}
+        {"name": "charge_time", "type": "bool", "default": 0},
+        {"name": "distance_to_target", "type": "bool", "default": 0}
       ]
     },
     "TacArc": {
@@ -551,36 +551,36 @@
       "params": [
         {"prefix": "ignore_faction", "type": "int"},
         {"prefix": "include_faction", "type": "int"},
-        {"name": "action", "type": "behavior"},
-        {"name": "blocked action", "type": "behavior"},
-        {"name": "miss action", "type": "behavior"},
-        {"name": "angle", "type": "float"},
-        {"name": "angle_weight", "type": "float"},
-        {"name": "check_env", "type": "bool"},
+        {"name": "action", "type": "behavior", "default": 0},
+        {"name": "blocked action", "type": "behavior", "default": 0},
+        {"name": "miss action", "type": "behavior", "default": 0},
+        {"name": "angle", "type": "float", "default": 45},
+        {"name": "angle_weight", "type": "float", "default": 0},
+        {"name": "check_env", "type": "bool", "default": 0},
         {"name": "clear_provided_target", "type": "bool"},
-        {"name": "distance_weight", "type": "float"},
-        {"name": "far_height", "type": "float"},
-        {"name": "far_width", "type": "float"},
-        {"name": "height", "type": "float"},
-        {"name": "lower_bound", "type": "float"},
-        {"name": "max range", "type": "float"},
-        {"name": "max targets", "type": "int"},
-        {"name": "method", "type": "int"},
-        {"name": "min range", "type": "float"},
-        {"name": "near_height", "type": "float"},
-        {"name": "near_width", "type": "float"},
-        {"name": "offset_x", "type": "float"},
-        {"name": "offset_y", "type": "float"},
-        {"name": "offset_z", "type": "float"},
+        {"name": "distance_weight", "type": "float", "default": 0},
+        {"name": "far_height", "type": "float", "default": 5},
+        {"name": "far_width", "type": "float", "default": 5},
+        {"name": "height", "type": "float", "default": 2.2},
+        {"name": "lower_bound", "type": "float", "default": 0.4},
+        {"name": "max range", "type": "float", "required": true},
+        {"name": "max targets", "type": "int", "default": 100},
+        {"name": "method", "type": "int", "default": 1},
+        {"name": "min range", "type": "float", "default": 0},
+        {"name": "near_height", "type": "float", "default": 5},
+        {"name": "near_width", "type": "float", "default": 5},
+        {"name": "offset_x", "type": "float", "default": 0},
+        {"name": "offset_y", "type": "float", "default": 0},
+        {"name": "offset_z", "type": "float", "default": 0},
         {"name": "target_caster", "type": "bool"},
-        {"name": "target_enemy", "type": "bool"},
-        {"name": "target_friend", "type": "bool"},
-        {"name": "target_self", "type": "bool"},
-        {"name": "target_team", "type": "bool"},
-        {"name": "upper_bound", "type": "float"},
-        {"name": "use_attack_priority", "type": "bool"},
-        {"name": "use_picked_target", "type": "bool"},
-        {"name": "use_target_position", "type": "bool"},
+        {"name": "target_enemy", "type": "bool", "default": 0},
+        {"name": "target_friend", "type": "bool", "default": 0},
+        {"name": "target_self", "type": "bool", "default": 0},
+        {"name": "target_team", "type": "bool", "default": 0},
+        {"name": "upper_bound", "type": "float", "default": 4.4},
+        {"name": "use_attack_priority", "type": "bool", "default": 0},
+        {"name": "use_picked_target", "type": "bool", "default": 0},
+        {"name": "use_target_position", "type": "bool", "default": 0},
         {"name": "first_within_range", "type": "bool"},
         {"name": "max_range", "type": "float"},
         {"name": "max target", "type": "int"},
@@ -592,15 +592,15 @@
     "TakePicture": {
       "template_id": 63,
       "params": [
-        {"name": "overlay_type", "type": "int"},
-        {"name": "save_to_disk", "type": "bool"},
-        {"name": "upload_to_web", "type": "bool"}
+        {"name": "overlay_type", "type": "int", "default": 0},
+        {"name": "save_to_disk", "type": "bool", "default": 0},
+        {"name": "upload_to_web", "type": "bool", "default": 0}
       ]
     },
     "Target Caster": {
       "template_id": 14,
       "params": [
-        {"name": "action", "type": "behavior"}
+        {"name": "action", "type": "behavior", "required": true}
       ]
     },
     "Taunt": {
@@ -612,19 +612,19 @@
     "VentureVision": {
       "template_id": 26,
       "params": [
-        {"name": "show_collectibles", "type": "bool"},
-        {"name": "show_minibosses", "type": "bool"},
-        {"name": "show_pet_digs", "type": "bool"}
+        {"name": "show_collectibles", "type": "bool", "default": 0},
+        {"name": "show_minibosses", "type": "bool", "default": 0},
+        {"name": "show_pet_digs", "type": "bool", "default": 0}
       ]
     },
     "Verify": {
       "template_id": 54,
       "params": [
-        {"name": "action", "type": "behavior"},
-        {"name": "check_blocking", "type": "bool"},
-        {"name": "check_chargeup", "type": "bool"},
-        {"name": "check_range", "type": "bool"},
-        {"name": "range", "type": "float"},
+        {"name": "action", "type": "behavior", "required": true},
+        {"name": "check_blocking", "type": "bool", "default": 1},
+        {"name": "check_chargeup", "type": "bool", "default": 0},
+        {"name": "check_range", "type": "bool", "default": 0},
+        {"name": "range", "type": "float", "required": "check_range"},
         {"name": "blocked_action", "type": "behavior"}
       ]
     }
