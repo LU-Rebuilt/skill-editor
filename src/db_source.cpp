@@ -2,10 +2,8 @@
 #include "embedded_schema.h"
 
 #include <sqlite3.h>
-#ifdef __APPLE__
-#include <mach-o/dyld.h>
-#endif
 #include <nlohmann/json.hpp>
+#include <QCoreApplication>
 #include <QMessageBox>
 #include <QTimer>
 #include <stdexcept>
@@ -37,14 +35,8 @@ std::vector<std::pair<std::string, int>> CdClientData::child_behaviors(int behav
     auto pit = params.find(behavior_id);
     if (pit == params.end()) return children;
 
-    // Get this behavior's template ID for back-ref checking
-    int tmpl_id = 0;
-    auto bit = behaviors.find(behavior_id);
-    if (bit != behaviors.end()) tmpl_id = bit->second.template_id;
-
     for (const auto& p : pit->second) {
-        if (!is_behavior_ref_param(p.parameter_id)) continue;
-        if (is_back_ref_param(p.parameter_id, tmpl_id)) continue;
+        if (ref_kind(p) != ParamRef::Child) continue;
         int child_id = static_cast<int>(p.value);
         if (child_id > 0 && behaviors.count(child_id)) {
             children.emplace_back(p.parameter_id, child_id);
@@ -52,6 +44,25 @@ std::vector<std::pair<std::string, int>> CdClientData::child_behaviors(int behav
     }
     std::sort(children.begin(), children.end());
     return children;
+}
+
+ParamRef CdClientData::ref_kind(const BehaviorParameter& p) const {
+    auto it = behaviors.find(p.behavior_id);
+    return it == behaviors.end() ? ParamRef::None : param_ref(it->second.template_id, p.parameter_id);
+}
+
+std::unordered_set<int> CdClientData::skill_tree(int skill_id) const {
+    std::unordered_set<int> tree;
+    std::vector<int> queue;
+    for (const auto& s : skills)
+        if (s.skill_id == skill_id && behaviors.count(s.behavior_id)) queue.push_back(s.behavior_id);
+    while (!queue.empty()) {
+        const int id = queue.back();
+        queue.pop_back();
+        if (!tree.insert(id).second) continue;
+        for (const auto& [name, child] : child_behaviors(id)) queue.push_back(child);
+    }
+    return tree;
 }
 
 // ---------------------------------------------------------------------------
@@ -79,6 +90,95 @@ SqliteStmt prepare(sqlite3* db, const char* sql) {
 std::string col_text(sqlite3_stmt* s, int col) {
     auto p = sqlite3_column_text(s, col);
     return p ? std::string(reinterpret_cast<const char*>(p)) : "";
+}
+
+// Every write goes through these two, so a database that cannot be written to gives an
+// error instead of an edit that only looks saved.
+SqliteDb open_for_writing(const std::string& path) {
+    sqlite3* raw = nullptr;
+    const int rc = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr);
+    SqliteDb db(raw);
+    if (rc != SQLITE_OK) throw std::runtime_error("Cannot open database for writing: " + path);
+    sqlite3_busy_timeout(raw, 2000);
+    return db;
+}
+
+void run(sqlite3* db, sqlite3_stmt* stmt) {
+    if (sqlite3_step(stmt) != SQLITE_DONE)
+        throw std::runtime_error(std::string("Cannot write to the database: ") + sqlite3_errmsg(db));
+}
+
+// Everything between construction and commit() is saved together, or not at all.
+class Transaction {
+public:
+    explicit Transaction(sqlite3* db) : db_(db) { exec("BEGIN IMMEDIATE"); }
+    ~Transaction() { if (!done_) sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr); }
+    void commit() { exec("COMMIT"); done_ = true; }
+
+private:
+    void exec(const char* sql) {
+        if (sqlite3_exec(db_, sql, nullptr, nullptr, nullptr) != SQLITE_OK)
+            throw std::runtime_error(std::string("Cannot write to the database: ") + sqlite3_errmsg(db_));
+    }
+    sqlite3* db_;
+    bool done_ = false;
+};
+
+std::vector<SqlRow> read_rows(sqlite3* db, const std::string& sql, const std::vector<int>& args) {
+    auto stmt = prepare(db, sql.c_str());
+    for (size_t i = 0; i < args.size(); ++i) sqlite3_bind_int(stmt.get(), static_cast<int>(i) + 1, args[i]);
+    std::vector<SqlRow> rows;
+    while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+        SqlRow row;
+        for (int c = 0; c < sqlite3_column_count(stmt.get()); ++c) {
+            row.columns.emplace_back(sqlite3_column_name(stmt.get(), c));
+            switch (sqlite3_column_type(stmt.get(), c)) {
+                case SQLITE_INTEGER: row.values.emplace_back(static_cast<int64_t>(sqlite3_column_int64(stmt.get(), c))); break;
+                case SQLITE_FLOAT: row.values.emplace_back(sqlite3_column_double(stmt.get(), c)); break;
+                case SQLITE_NULL: row.values.emplace_back(std::monostate{}); break;
+                default: row.values.emplace_back(col_text(stmt.get(), c)); break;
+            }
+        }
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+void insert_row(sqlite3* db, const std::string& table, const SqlRow& row) {
+    std::string names, marks;
+    for (size_t i = 0; i < row.columns.size(); ++i) {
+        names += (i ? ", \"" : "\"") + row.columns[i] + "\"";
+        marks += i ? ", ?" : "?";
+    }
+    auto stmt = prepare(db, ("INSERT INTO " + table + " (" + names + ") VALUES (" + marks + ")").c_str());
+    for (size_t i = 0; i < row.values.size(); ++i) {
+        const int at = static_cast<int>(i) + 1;
+        if (auto* v = std::get_if<int64_t>(&row.values[i])) sqlite3_bind_int64(stmt.get(), at, *v);
+        else if (auto* d = std::get_if<double>(&row.values[i])) sqlite3_bind_double(stmt.get(), at, *d);
+        else if (auto* t = std::get_if<std::string>(&row.values[i])) sqlite3_bind_text(stmt.get(), at, t->c_str(), -1, SQLITE_TRANSIENT);
+    }
+    run(db, stmt.get());
+}
+
+void insert_behavior_row(sqlite3* db, const BehaviorTemplate& bt) {
+    auto stmt = prepare(db,
+        "INSERT INTO BehaviorTemplate (behaviorID, templateID, effectID, effectHandle) "
+        "VALUES (?, ?, ?, ?)");
+    sqlite3_bind_int(stmt.get(), 1, bt.behavior_id);
+    sqlite3_bind_int(stmt.get(), 2, bt.template_id);
+    sqlite3_bind_int(stmt.get(), 3, bt.effect_id);
+    if (!bt.null_handle)
+        sqlite3_bind_text(stmt.get(), 4, bt.effect_handle.c_str(), -1, SQLITE_TRANSIENT);
+    run(db, stmt.get());
+}
+
+void insert_parameter_row(sqlite3* db, const BehaviorParameter& bp) {
+    auto stmt = prepare(db,
+        "INSERT INTO BehaviorParameter (behaviorID, parameterID, value) VALUES (?, ?, ?)");
+    sqlite3_bind_int(stmt.get(), 1, bp.behavior_id);
+    sqlite3_bind_text(stmt.get(), 2, bp.parameter_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_double(stmt.get(), 3, bp.value);
+    run(db, stmt.get());
 }
 
 } // anonymous namespace
@@ -113,6 +213,7 @@ CdClientData load_from_sqlite(const std::string& path) {
             bt.template_id = sqlite3_column_int(stmt.get(), 1);
             bt.effect_id = sqlite3_column_int(stmt.get(), 2);
             bt.effect_handle = col_text(stmt.get(), 3);
+            bt.null_handle = sqlite3_column_type(stmt.get(), 3) == SQLITE_NULL;
             data.behaviors[bt.behavior_id] = std::move(bt);
         }
     }
@@ -195,9 +296,7 @@ static int next_id(sqlite3* db, const char* table, const char* id_col) {
 }
 
 int create_behavior(CdClientData& data, const std::string& db_path, int template_id) {
-    sqlite3* raw_db = nullptr;
-    sqlite3_open(db_path.c_str(), &raw_db);
-    SqliteDb db(raw_db);
+    SqliteDb db = open_for_writing(db_path);
 
     int new_id = next_id(db.get(), "BehaviorTemplate", "behaviorID");
 
@@ -206,7 +305,7 @@ int create_behavior(CdClientData& data, const std::string& db_path, int template
         "VALUES (?, ?, 0, '')");
     sqlite3_bind_int(stmt.get(), 1, new_id);
     sqlite3_bind_int(stmt.get(), 2, template_id);
-    sqlite3_step(stmt.get());
+    run(db.get(), stmt.get());
 
     BehaviorTemplate bt;
     bt.behavior_id = new_id;
@@ -218,9 +317,7 @@ int create_behavior(CdClientData& data, const std::string& db_path, int template
 
 int create_skill(CdClientData& data, const std::string& db_path, int root_behavior_id,
                  int imagination_cost, double cooldown) {
-    sqlite3* raw_db = nullptr;
-    sqlite3_open(db_path.c_str(), &raw_db);
-    SqliteDb db(raw_db);
+    SqliteDb db = open_for_writing(db_path);
 
     int new_id = next_id(db.get(), "SkillBehavior", "skillID");
 
@@ -232,7 +329,7 @@ int create_skill(CdClientData& data, const std::string& db_path, int root_behavi
     sqlite3_bind_int(stmt.get(), 2, root_behavior_id);
     sqlite3_bind_int(stmt.get(), 3, imagination_cost);
     sqlite3_bind_double(stmt.get(), 4, cooldown);
-    sqlite3_step(stmt.get());
+    run(db.get(), stmt.get());
 
     SkillBehavior sb;
     sb.skill_id = new_id;
@@ -246,141 +343,224 @@ int create_skill(CdClientData& data, const std::string& db_path, int root_behavi
     return new_id;
 }
 
-int clone_subtree(CdClientData& data, const std::string& db_path, int source_behavior_id) {
-    sqlite3* raw_db = nullptr;
-    sqlite3_open(db_path.c_str(), &raw_db);
-    SqliteDb db(raw_db);
-
-    // Snapshot the pre-clone behavior ID set so that plain numeric parameter
-    // values (angle, max_range, dir_force, etc.) are never mistaken for child
-    // behavior references just because a freshly-allocated clone ID happens to
-    // collide with them.
-    std::unordered_set<int> original_behavior_ids;
-    for (const auto& kv : data.behaviors) original_behavior_ids.insert(kv.first);
-
-    // Map old IDs to new IDs
+// Give new behaviors their IDs, save them together, then add them to the data. `nodes`
+// hold the old IDs.
+static std::unordered_map<int, int> insert_copies(
+    CdClientData& data, sqlite3* db,
+    std::vector<std::pair<BehaviorTemplate, std::vector<BehaviorParameter>>> nodes) {
     std::unordered_map<int, int> id_map;
-    std::function<int(int)> clone_node = [&](int old_id) -> int {
-        if (id_map.count(old_id)) return id_map[old_id];
-
-        int new_id = next_id(db.get(), "BehaviorTemplate", "behaviorID");
-        id_map[old_id] = new_id;
-
-        // Copy BehaviorTemplate row
-        auto bit = data.behaviors.find(old_id);
-        int tmpl_id = bit != data.behaviors.end() ? bit->second.template_id : 0;
-        int eff_id = bit != data.behaviors.end() ? bit->second.effect_id : 0;
-        std::string eff_handle = bit != data.behaviors.end() ? bit->second.effect_handle : "";
-
-        {
-            auto stmt = prepare(db.get(),
-                "INSERT INTO BehaviorTemplate (behaviorID, templateID, effectID, effectHandle) "
-                "VALUES (?, ?, ?, ?)");
-            sqlite3_bind_int(stmt.get(), 1, new_id);
-            sqlite3_bind_int(stmt.get(), 2, tmpl_id);
-            sqlite3_bind_int(stmt.get(), 3, eff_id);
-            sqlite3_bind_text(stmt.get(), 4, eff_handle.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_step(stmt.get());
-        }
-
-        BehaviorTemplate new_bt;
-        new_bt.behavior_id = new_id;
-        new_bt.template_id = tmpl_id;
-        new_bt.effect_id = eff_id;
-        new_bt.effect_handle = eff_handle;
-        data.behaviors[new_id] = new_bt;
-
-        // Copy parameters, recursively cloning child behavior references.
-        // Use original_behavior_ids (pre-clone snapshot) to distinguish real
-        // child references from plain numeric values like angle or timeout_ms.
-        auto pit = data.params.find(old_id);
-        if (pit != data.params.end()) {
-            for (const auto& p : pit->second) {
-                double new_val = p.value;
-                int ref = static_cast<int>(p.value);
-                if (ref > 0 && original_behavior_ids.count(ref)) {
-                    new_val = static_cast<double>(clone_node(ref));
-                }
-                {
-                    auto stmt = prepare(db.get(),
-                        "INSERT INTO BehaviorParameter (behaviorID, parameterID, value) "
-                        "VALUES (?, ?, ?)");
-                    sqlite3_bind_int(stmt.get(), 1, new_id);
-                    sqlite3_bind_text(stmt.get(), 2, p.parameter_id.c_str(), -1, SQLITE_TRANSIENT);
-                    sqlite3_bind_double(stmt.get(), 3, new_val);
-                    sqlite3_step(stmt.get());
-                }
-                BehaviorParameter new_bp;
-                new_bp.behavior_id = new_id;
-                new_bp.parameter_id = p.parameter_id;
-                new_bp.value = new_val;
-                data.params[new_id].push_back(new_bp);
+    Transaction t(db);
+    int next = next_id(db, "BehaviorTemplate", "behaviorID");
+    for (const auto& [bt, params] : nodes) id_map[bt.behavior_id] = next++;
+    for (auto& [bt, params] : nodes) {
+        bt.behavior_id = id_map[bt.behavior_id];
+        insert_behavior_row(db, bt);
+        for (auto& p : params) {
+            p.behavior_id = bt.behavior_id;
+            // Only real references move to the copies. A plain number that happens to
+            // equal a behavior's ID stays a number.
+            if (param_ref(bt.template_id, p.parameter_id) != ParamRef::None) {
+                auto it = id_map.find(static_cast<int>(p.value));
+                if (it != id_map.end()) p.value = it->second;
             }
+            insert_parameter_row(db, p);
         }
+    }
+    t.commit();
+    for (auto& [bt, params] : nodes) {
+        data.behaviors[bt.behavior_id] = bt;
+        if (!params.empty()) data.params[bt.behavior_id] = std::move(params);
+    }
+    return id_map;
+}
 
-        return new_id;
+std::unordered_map<int, int> clone_behaviors(CdClientData& data, const std::string& db_path,
+                                             const std::vector<int>& roots) {
+    std::vector<std::pair<BehaviorTemplate, std::vector<BehaviorParameter>>> nodes;
+    std::unordered_set<int> seen;
+    std::function<void(int)> add = [&](int id) {
+        auto bit = data.behaviors.find(id);
+        if (bit == data.behaviors.end() || !seen.insert(id).second) return;
+        auto pit = data.params.find(id);
+        nodes.emplace_back(bit->second, pit != data.params.end() ? pit->second : std::vector<BehaviorParameter>{});
+        for (const auto& [name, child] : data.child_behaviors(id)) add(child);
     };
+    for (int root : roots) add(root);
+    SqliteDb db = open_for_writing(db_path);
+    return insert_copies(data, db.get(), std::move(nodes));
+}
 
-    return clone_node(source_behavior_id);
+int clone_subtree(CdClientData& data, const std::string& db_path, int source_behavior_id) {
+    if (!data.behaviors.count(source_behavior_id))
+        throw std::runtime_error("Behavior " + std::to_string(source_behavior_id) + " does not exist");
+    return clone_behaviors(data, db_path, {source_behavior_id}).at(source_behavior_id);
 }
 
 int clone_skill(CdClientData& data, const std::string& db_path, int source_skill_id) {
-    int root_beh = 0;
-    int imag = 0;
-    double cd = 0;
+    auto source = std::find_if(data.skills.begin(), data.skills.end(),
+                               [&](const auto& s) { return s.skill_id == source_skill_id; });
+    if (source == data.skills.end())
+        throw std::runtime_error("Skill " + std::to_string(source_skill_id) + " does not exist");
+    SkillBehavior sb = *source;
+
+    std::vector<SqlRow> rows;
+    {
+        SqliteDb db = open_for_writing(db_path);
+        rows = read_rows(db.get(), "SELECT * FROM SkillBehavior WHERE skillID = ? LIMIT 1", {source_skill_id});
+        sb.skill_id = next_id(db.get(), "SkillBehavior", "skillID");
+    }
+    if (rows.empty()) throw std::runtime_error("Skill " + std::to_string(source_skill_id) + " is not in the database");
+    sb.behavior_id = clone_subtree(data, db_path, sb.behavior_id);
+    // Copy the whole row: icon, cooldown group, UI bonuses and all.
+    for (size_t i = 0; i < rows[0].columns.size(); ++i) {
+        if (rows[0].columns[i] == "skillID") rows[0].values[i] = static_cast<int64_t>(sb.skill_id);
+        if (rows[0].columns[i] == "behaviorID") rows[0].values[i] = static_cast<int64_t>(sb.behavior_id);
+    }
+    insert_skill_rows(data, db_path, sb, rows);
+    return sb.skill_id;
+}
+
+EditPlan plan_edit(const CdClientData& data, int skill_id, int behavior_id) {
+    EditPlan plan;
+    const auto tree = data.skill_tree(skill_id);
+    plan.in_skill = tree.count(behavior_id) != 0;
+
+    int root = 0;
+    std::unordered_set<int> shared;
     for (const auto& s : data.skills) {
-        if (s.skill_id == source_skill_id) {
-            root_beh = s.behavior_id;
-            imag = s.imagination_cost;
-            cd = s.cooldown;
-            break;
+        if (s.skill_id == skill_id) root = s.behavior_id;
+        else if (tree.count(s.behavior_id)) shared.insert(s.behavior_id);
+        if (s.skill_id != skill_id && s.behavior_id == behavior_id) plan.used_elsewhere = true;
+    }
+    std::unordered_map<int, std::vector<int>> parents;  // within the skill
+    for (const auto& [id, params] : data.params)
+        for (const auto& [name, child] : data.child_behaviors(id)) {
+            if (tree.count(id)) parents[child].push_back(id);
+            else if (tree.count(child)) shared.insert(child);
+            if (child == behavior_id && !tree.count(id)) plan.used_elsewhere = true;
+        }
+    if (!plan.in_skill) return plan;
+
+    // Whatever a shared behavior casts is shared too.
+    std::vector<int> queue(shared.begin(), shared.end());
+    while (!queue.empty()) {
+        const int id = queue.back();
+        queue.pop_back();
+        for (const auto& [name, child] : data.child_behaviors(id))
+            if (shared.insert(child).second) queue.push_back(child);
+    }
+    if (!shared.count(behavior_id)) return plan;
+    plan.used_elsewhere = true;
+
+    std::unordered_set<int> roots, copied;
+    // The topmost shared behaviors on every way from the skill's root to `id`.
+    auto add_above = [&](int id) {
+        std::unordered_set<int> seen;
+        std::vector<int> up = {id};
+        while (!up.empty()) {
+            const int at = up.back();
+            up.pop_back();
+            if (!seen.insert(at).second) continue;
+            if (at == root) roots.insert(at);
+            for (int parent : parents[at]) {
+                if (shared.count(parent)) up.push_back(parent);
+                else roots.insert(at);
+            }
+        }
+    };
+    auto copy_below = [&] {
+        std::vector<int> down(roots.begin(), roots.end());
+        while (!down.empty()) {
+            const int at = down.back();
+            down.pop_back();
+            if (!copied.insert(at).second) continue;
+            for (const auto& [name, child] : data.child_behaviors(at)) down.push_back(child);
+        }
+    };
+    add_above(behavior_id);
+    // Other shared behaviors of the skill that refer to something copied need a copy as
+    // well: they must be pointed at it, and other skills use the originals. An End, for
+    // one, only works with the Start it names.
+    for (size_t before = 0; before != roots.size();) {
+        before = roots.size();
+        copied.clear();
+        copy_below();
+        for (int id : shared) {
+            if (copied.count(id)) continue;
+            auto pit = data.params.find(id);
+            if (pit == data.params.end()) continue;
+            for (const auto& p : pit->second)
+                if (data.ref_kind(p) != ParamRef::None && copied.count(static_cast<int>(p.value))) add_above(id);
         }
     }
-    if (root_beh == 0) return 0;
+    plan.clone.assign(roots.begin(), roots.end());
+    std::sort(plan.clone.begin(), plan.clone.end());
+    return plan;
+}
 
-    int new_root = clone_subtree(data, db_path, root_beh);
-    return create_skill(data, db_path, new_root, imag, cd);
+void set_skill_root(CdClientData& data, const std::string& db_path, int skill_id, int behavior_id) {
+    SqliteDb db = open_for_writing(db_path);
+    auto stmt = prepare(db.get(), "UPDATE SkillBehavior SET behaviorID = ? WHERE skillID = ?");
+    sqlite3_bind_int(stmt.get(), 1, behavior_id);
+    sqlite3_bind_int(stmt.get(), 2, skill_id);
+    run(db.get(), stmt.get());
+    for (auto& s : data.skills)
+        if (s.skill_id == skill_id) s.behavior_id = behavior_id;
 }
 
 // ---------------------------------------------------------------------------
 // Delete operations
 // ---------------------------------------------------------------------------
 
-void delete_behavior(CdClientData& data, const std::string& db_path, int behavior_id) {
-    sqlite3* raw_db = nullptr;
-    sqlite3_open(db_path.c_str(), &raw_db);
-    SqliteDb db(raw_db);
-
-    {
-        auto stmt = prepare(db.get(), "DELETE FROM BehaviorTemplate WHERE behaviorID = ?");
-        sqlite3_bind_int(stmt.get(), 1, behavior_id);
-        sqlite3_step(stmt.get());
+void delete_behaviors(CdClientData& data, const std::string& db_path, const std::vector<int>& ids) {
+    if (ids.empty()) return;
+    std::string list;
+    for (int id : ids) list += (list.empty() ? "" : ",") + std::to_string(id);
+    SqliteDb db = open_for_writing(db_path);
+    Transaction t(db.get());
+    for (const char* table : {"BehaviorTemplate", "BehaviorParameter"}) {
+        auto stmt = prepare(db.get(), (std::string("DELETE FROM ") + table + " WHERE behaviorID IN (" + list + ")").c_str());
+        run(db.get(), stmt.get());
     }
-    {
-        auto stmt = prepare(db.get(), "DELETE FROM BehaviorParameter WHERE behaviorID = ?");
-        sqlite3_bind_int(stmt.get(), 1, behavior_id);
-        sqlite3_step(stmt.get());
+    t.commit();
+    for (int id : ids) {
+        data.behaviors.erase(id);
+        data.params.erase(id);
     }
-
-    data.behaviors.erase(behavior_id);
-    data.params.erase(behavior_id);
 }
 
-void delete_skill(CdClientData& data, const std::string& db_path, int skill_id) {
-    sqlite3* raw_db = nullptr;
-    sqlite3_open(db_path.c_str(), &raw_db);
-    SqliteDb db(raw_db);
+void delete_behavior(CdClientData& data, const std::string& db_path, int behavior_id) {
+    delete_behaviors(data, db_path, {behavior_id});
+}
+
+void insert_behaviors(CdClientData& data, const std::string& db_path,
+                      const std::vector<BehaviorTemplate>& behaviors,
+                      const std::unordered_map<int, std::vector<BehaviorParameter>>& params) {
+    SqliteDb db = open_for_writing(db_path);
+    Transaction t(db.get());
+    for (const auto& bt : behaviors) insert_behavior_row(db.get(), bt);
+    for (const auto& [id, list] : params)
+        for (const auto& p : list) insert_parameter_row(db.get(), p);
+    t.commit();
+    for (const auto& bt : behaviors) data.behaviors[bt.behavior_id] = bt;
+    for (const auto& [id, list] : params) data.params[id] = list;
+}
+
+std::vector<SqlRow> delete_skill(CdClientData& data, const std::string& db_path, int skill_id) {
+    SqliteDb db = open_for_writing(db_path);
+    auto rows = read_rows(db.get(), "SELECT * FROM SkillBehavior WHERE skillID = ?", {skill_id});
 
     {
         auto stmt = prepare(db.get(), "DELETE FROM SkillBehavior WHERE skillID = ?");
         sqlite3_bind_int(stmt.get(), 1, skill_id);
-        sqlite3_step(stmt.get());
+        run(db.get(), stmt.get());
     }
 
     data.skills.erase(
         std::remove_if(data.skills.begin(), data.skills.end(),
                         [skill_id](const auto& s) { return s.skill_id == skill_id; }),
         data.skills.end());
+    return rows;
 }
 
 // ---------------------------------------------------------------------------
@@ -389,58 +569,24 @@ void delete_skill(CdClientData& data, const std::string& db_path, int skill_id) 
 
 void insert_behavior_raw(CdClientData& data, const std::string& db_path,
                          const BehaviorTemplate& bt) {
-    sqlite3* raw_db = nullptr;
-    sqlite3_open(db_path.c_str(), &raw_db);
-    SqliteDb db(raw_db);
-
-    auto stmt = prepare(db.get(),
-        "INSERT INTO BehaviorTemplate (behaviorID, templateID, effectID, effectHandle) "
-        "VALUES (?, ?, ?, ?)");
-    sqlite3_bind_int(stmt.get(), 1, bt.behavior_id);
-    sqlite3_bind_int(stmt.get(), 2, bt.template_id);
-    sqlite3_bind_int(stmt.get(), 3, bt.effect_id);
-    sqlite3_bind_text(stmt.get(), 4, bt.effect_handle.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_step(stmt.get());
-
+    SqliteDb db = open_for_writing(db_path);
+    insert_behavior_row(db.get(), bt);
     data.behaviors[bt.behavior_id] = bt;
 }
 
 void insert_parameter_raw(CdClientData& data, const std::string& db_path,
                           const BehaviorParameter& bp) {
-    sqlite3* raw_db = nullptr;
-    sqlite3_open(db_path.c_str(), &raw_db);
-    SqliteDb db(raw_db);
-
-    auto stmt = prepare(db.get(),
-        "INSERT INTO BehaviorParameter (behaviorID, parameterID, value) VALUES (?, ?, ?)");
-    sqlite3_bind_int(stmt.get(), 1, bp.behavior_id);
-    sqlite3_bind_text(stmt.get(), 2, bp.parameter_id.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_double(stmt.get(), 3, bp.value);
-    sqlite3_step(stmt.get());
-
+    SqliteDb db = open_for_writing(db_path);
+    insert_parameter_row(db.get(), bp);
     data.params[bp.behavior_id].push_back(bp);
 }
 
-void insert_skill_raw(CdClientData& data, const std::string& db_path,
-                      const SkillBehavior& sb) {
-    sqlite3* raw_db = nullptr;
-    sqlite3_open(db_path.c_str(), &raw_db);
-    SqliteDb db(raw_db);
-
-    auto stmt = prepare(db.get(),
-        "INSERT INTO SkillBehavior "
-        "(skillID, behaviorID, imaginationcost, cooldown, cooldowngroup, "
-        "inNpcEditor, skillIcon, locStatus, gate_version) "
-        "VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)");
-    sqlite3_bind_int(stmt.get(), 1, sb.skill_id);
-    sqlite3_bind_int(stmt.get(), 2, sb.behavior_id);
-    sqlite3_bind_int(stmt.get(), 3, sb.imagination_cost);
-    sqlite3_bind_double(stmt.get(), 4, sb.cooldown);
-    sqlite3_bind_int(stmt.get(), 5, sb.cooldown_group);
-    sqlite3_bind_int(stmt.get(), 6, sb.skill_icon);
-    sqlite3_bind_text(stmt.get(), 7, sb.gate_version.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_step(stmt.get());
-
+void insert_skill_rows(CdClientData& data, const std::string& db_path,
+                       const SkillBehavior& sb, const std::vector<SqlRow>& rows) {
+    SqliteDb db = open_for_writing(db_path);
+    Transaction t(db.get());
+    for (const auto& row : rows) insert_row(db.get(), "SkillBehavior", row);
+    t.commit();
     data.skills.push_back(sb);
     std::sort(data.skills.begin(), data.skills.end(),
               [](const auto& a, const auto& b) { return a.skill_id < b.skill_id; });
@@ -448,15 +594,13 @@ void insert_skill_raw(CdClientData& data, const std::string& db_path,
 
 void delete_parameter(CdClientData& data, const std::string& db_path,
                       int behavior_id, const std::string& parameter_id) {
-    sqlite3* raw_db = nullptr;
-    sqlite3_open(db_path.c_str(), &raw_db);
-    SqliteDb db(raw_db);
+    SqliteDb db = open_for_writing(db_path);
 
     auto stmt = prepare(db.get(),
         "DELETE FROM BehaviorParameter WHERE behaviorID = ? AND parameterID = ?");
     sqlite3_bind_int(stmt.get(), 1, behavior_id);
     sqlite3_bind_text(stmt.get(), 2, parameter_id.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_step(stmt.get());
+    run(db.get(), stmt.get());
 
     auto it = data.params.find(behavior_id);
     if (it != data.params.end()) {
@@ -474,32 +618,40 @@ void delete_parameter(CdClientData& data, const std::string& db_path,
 
 void insert_object_skill(CdClientData& data, const std::string& db_path,
                          const ObjectSkill& os) {
-    sqlite3* raw_db = nullptr;
-    sqlite3_open(db_path.c_str(), &raw_db);
-    SqliteDb db(raw_db);
+    SqliteDb db = open_for_writing(db_path);
 
     auto stmt = prepare(db.get(),
         "INSERT INTO ObjectSkills (objectTemplate, skillID, castOnType) VALUES (?, ?, ?)");
     sqlite3_bind_int(stmt.get(), 1, os.object_template);
     sqlite3_bind_int(stmt.get(), 2, os.skill_id);
     sqlite3_bind_int(stmt.get(), 3, os.cast_on_type);
-    sqlite3_step(stmt.get());
+    run(db.get(), stmt.get());
 
     data.skill_objects[os.skill_id].push_back(os);
     data.object_skills[os.object_template].push_back(os);
 }
 
-void delete_object_skill(CdClientData& data, const std::string& db_path,
-                         int object_template, int skill_id) {
-    sqlite3* raw_db = nullptr;
-    sqlite3_open(db_path.c_str(), &raw_db);
-    SqliteDb db(raw_db);
+void insert_object_skill_rows(CdClientData& data, const std::string& db_path,
+                              const ObjectSkill& os, const std::vector<SqlRow>& rows) {
+    SqliteDb db = open_for_writing(db_path);
+    Transaction t(db.get());
+    for (const auto& row : rows) insert_row(db.get(), "ObjectSkills", row);
+    t.commit();
+    data.skill_objects[os.skill_id].push_back(os);
+    data.object_skills[os.object_template].push_back(os);
+}
+
+std::vector<SqlRow> delete_object_skill(CdClientData& data, const std::string& db_path,
+                                        int object_template, int skill_id) {
+    SqliteDb db = open_for_writing(db_path);
+    auto rows = read_rows(db.get(), "SELECT * FROM ObjectSkills WHERE objectTemplate = ? AND skillID = ?",
+                          {object_template, skill_id});
 
     auto stmt = prepare(db.get(),
         "DELETE FROM ObjectSkills WHERE objectTemplate = ? AND skillID = ?");
     sqlite3_bind_int(stmt.get(), 1, object_template);
     sqlite3_bind_int(stmt.get(), 2, skill_id);
-    sqlite3_step(stmt.get());
+    run(db.get(), stmt.get());
 
     // Remove from skill_objects
     auto it = data.skill_objects.find(skill_id);
@@ -520,20 +672,19 @@ void delete_object_skill(CdClientData& data, const std::string& db_path,
             vec.end());
         if (vec.empty()) data.object_skills.erase(it2);
     }
+    return rows;
 }
 
 void update_object_skill_cast_type(CdClientData& data, const std::string& db_path,
                                    int object_template, int skill_id, int new_cast_on_type) {
-    sqlite3* raw_db = nullptr;
-    sqlite3_open(db_path.c_str(), &raw_db);
-    SqliteDb db(raw_db);
+    SqliteDb db = open_for_writing(db_path);
 
     auto stmt = prepare(db.get(),
         "UPDATE ObjectSkills SET castOnType = ? WHERE objectTemplate = ? AND skillID = ?");
     sqlite3_bind_int(stmt.get(), 1, new_cast_on_type);
     sqlite3_bind_int(stmt.get(), 2, object_template);
     sqlite3_bind_int(stmt.get(), 3, skill_id);
-    sqlite3_step(stmt.get());
+    run(db.get(), stmt.get());
 
     // Update in skill_objects
     auto it = data.skill_objects.find(skill_id);
@@ -552,182 +703,80 @@ void update_object_skill_cast_type(CdClientData& data, const std::string& db_pat
 // Template save/load (JSON)
 // ---------------------------------------------------------------------------
 
-static void serialize_subtree(const CdClientData& data, int behavior_id,
-                               std::unordered_set<int>& visited, std::string& out) {
-    if (visited.count(behavior_id)) return;
+static nlohmann::json serialize_subtree(const CdClientData& data, int behavior_id,
+                                        std::unordered_set<int>& visited) {
     visited.insert(behavior_id);
-
+    nlohmann::json node = {{"id", behavior_id}, {"template", 0}, {"params", nlohmann::json::array()},
+                           {"children", nlohmann::json::array()}};
     auto bit = data.behaviors.find(behavior_id);
-    int tmpl_id = bit != data.behaviors.end() ? bit->second.template_id : 0;
-
-    out += "{\"id\":" + std::to_string(behavior_id);
-    out += ",\"template\":" + std::to_string(tmpl_id);
-    out += ",\"params\":[";
-
+    if (bit != data.behaviors.end()) {
+        node["template"] = bit->second.template_id;
+        node["effect_id"] = bit->second.effect_id;
+        if (!bit->second.null_handle) node["effect_handle"] = bit->second.effect_handle;
+    }
     auto pit = data.params.find(behavior_id);
-    if (pit != data.params.end()) {
-        bool first = true;
-        for (const auto& p : pit->second) {
-            if (!first) out += ",";
-            first = false;
-            out += "{\"name\":\"" + p.parameter_id + "\",\"value\":" +
-                   std::to_string(p.value) + "}";
-        }
-    }
-    out += "],\"children\":[";
-
-    // Recurse into child behaviors
-    if (pit != data.params.end()) {
-        bool first = true;
-        for (const auto& p : pit->second) {
-            int ref = static_cast<int>(p.value);
-            if (ref > 0 && data.behaviors.count(ref) && !visited.count(ref)) {
-                if (!first) out += ",";
-                first = false;
-                serialize_subtree(data, ref, visited, out);
-            }
-        }
-    }
-    out += "]}";
+    if (pit != data.params.end())
+        for (const auto& p : pit->second)
+            node["params"].push_back({{"name", p.parameter_id}, {"value", p.value}});
+    for (const auto& [name, child] : data.child_behaviors(behavior_id))
+        if (!visited.count(child)) node["children"].push_back(serialize_subtree(data, child, visited));
+    return node;
 }
 
 void save_template(const CdClientData& data, int root_behavior_id,
                    const std::string& template_path) {
     std::unordered_set<int> visited;
-    std::string json;
-    serialize_subtree(data, root_behavior_id, visited, json);
-
+    const std::string json = serialize_subtree(data, root_behavior_id, visited).dump(1);
     std::ofstream f(template_path);
-    if (!f) throw std::runtime_error("Cannot write template: " + template_path);
     f << json;
+    f.close();
+    if (!f) throw std::runtime_error("Cannot write template: " + template_path);
 }
-
-// Simple JSON token reader for template loading
-namespace {
-struct JsonReader {
-    const std::string& s;
-    size_t pos = 0;
-
-    void skip_ws() { while (pos < s.size() && s[pos] <= ' ') ++pos; }
-    char peek() { skip_ws(); return pos < s.size() ? s[pos] : 0; }
-    void expect(char c) { skip_ws(); if (s[pos] != c) throw std::runtime_error("JSON parse error"); ++pos; }
-    std::string read_string() {
-        expect('"');
-        size_t start = pos;
-        while (pos < s.size() && s[pos] != '"') ++pos;
-        std::string r = s.substr(start, pos - start);
-        ++pos; // skip closing "
-        return r;
-    }
-    double read_number() {
-        skip_ws();
-        size_t start = pos;
-        while (pos < s.size() && (s[pos] == '-' || s[pos] == '.' || (s[pos] >= '0' && s[pos] <= '9') || s[pos] == 'e' || s[pos] == 'E' || s[pos] == '+'))
-            ++pos;
-        return std::stod(s.substr(start, pos - start));
-    }
-};
-
-int load_node(JsonReader& jr, CdClientData& data, sqlite3* db,
-              std::unordered_map<int, int>& id_map) {
-    jr.expect('{');
-    int orig_id = 0, tmpl_id = 0;
-    std::vector<std::pair<std::string, double>> params;
-    std::vector<int> child_new_ids;
-
-    while (jr.peek() != '}') {
-        if (jr.peek() == ',') { ++jr.pos; continue; }
-        std::string key = jr.read_string();
-        jr.expect(':');
-
-        if (key == "id") {
-            orig_id = static_cast<int>(jr.read_number());
-        } else if (key == "template") {
-            tmpl_id = static_cast<int>(jr.read_number());
-        } else if (key == "params") {
-            jr.expect('[');
-            while (jr.peek() != ']') {
-                if (jr.peek() == ',') { ++jr.pos; continue; }
-                jr.expect('{');
-                std::string pname;
-                double pval = 0;
-                while (jr.peek() != '}') {
-                    if (jr.peek() == ',') { ++jr.pos; continue; }
-                    std::string pk = jr.read_string();
-                    jr.expect(':');
-                    if (pk == "name") pname = jr.read_string();
-                    else pval = jr.read_number();
-                }
-                jr.expect('}');
-                params.emplace_back(pname, pval);
-            }
-            jr.expect(']');
-        } else if (key == "children") {
-            jr.expect('[');
-            while (jr.peek() != ']') {
-                if (jr.peek() == ',') { ++jr.pos; continue; }
-                child_new_ids.push_back(load_node(jr, data, db, id_map));
-            }
-            jr.expect(']');
-        }
-    }
-    jr.expect('}');
-
-    // Create new behavior
-    int new_id = next_id(db, "BehaviorTemplate", "behaviorID");
-    id_map[orig_id] = new_id;
-
-    {
-        auto stmt = prepare(db,
-            "INSERT INTO BehaviorTemplate (behaviorID, templateID, effectID, effectHandle) "
-            "VALUES (?, ?, 0, '')");
-        sqlite3_bind_int(stmt.get(), 1, new_id);
-        sqlite3_bind_int(stmt.get(), 2, tmpl_id);
-        sqlite3_step(stmt.get());
-    }
-
-    BehaviorTemplate bt;
-    bt.behavior_id = new_id;
-    bt.template_id = tmpl_id;
-    data.behaviors[new_id] = bt;
-
-    // Insert parameters, remapping behavior references to new IDs
-    for (auto& [pname, pval] : params) {
-        int ref = static_cast<int>(pval);
-        double new_val = pval;
-        if (id_map.count(ref)) new_val = static_cast<double>(id_map[ref]);
-
-        auto stmt = prepare(db,
-            "INSERT INTO BehaviorParameter (behaviorID, parameterID, value) VALUES (?, ?, ?)");
-        sqlite3_bind_int(stmt.get(), 1, new_id);
-        sqlite3_bind_text(stmt.get(), 2, pname.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_double(stmt.get(), 3, new_val);
-        sqlite3_step(stmt.get());
-
-        BehaviorParameter bp;
-        bp.behavior_id = new_id;
-        bp.parameter_id = pname;
-        bp.value = new_val;
-        data.params[new_id].push_back(bp);
-    }
-
-    return new_id;
-}
-} // anonymous namespace
 
 int load_template(CdClientData& data, const std::string& db_path,
                   const std::string& template_path) {
     std::ifstream f(template_path);
     if (!f) throw std::runtime_error("Cannot read template: " + template_path);
-    std::string json((std::istreambuf_iterator<char>(f)), {});
+    const auto root = nlohmann::json::parse(f);
 
-    sqlite3* raw_db = nullptr;
-    sqlite3_open(db_path.c_str(), &raw_db);
-    SqliteDb db(raw_db);
+    std::vector<std::pair<BehaviorTemplate, std::vector<BehaviorParameter>>> nodes;
+    std::unordered_set<int> seen;
+    // Older templates have no effect; those behaviors get none, as before.
+    std::function<void(const nlohmann::json&)> add = [&](const nlohmann::json& n) {
+        BehaviorTemplate bt;
+        bt.behavior_id = n.at("id").get<int>();
+        bt.template_id = n.at("template").get<int>();
+        bt.effect_id = n.value("effect_id", 0);
+        bt.effect_handle = n.value("effect_handle", std::string());
+        bt.null_handle = !n.contains("effect_handle");
+        if (!seen.insert(bt.behavior_id).second)
+            throw std::runtime_error("Template lists behavior " + std::to_string(bt.behavior_id) + " twice");
+        std::vector<BehaviorParameter> params;
+        for (const auto& p : n.at("params"))
+            params.push_back({bt.behavior_id, p.at("name").get<std::string>(), p.at("value").get<double>()});
+        nodes.emplace_back(std::move(bt), std::move(params));
+        for (const auto& child : n.at("children")) add(child);
+    };
+    add(root);
+    const int root_id = root.at("id").get<int>();
 
-    JsonReader jr{json, 0};
-    std::unordered_map<int, int> id_map;
-    return load_node(jr, data, db.get(), id_map);
+    // Templates from older versions also hold behaviors nothing refers to. Leave those out.
+    std::unordered_map<int, size_t> by_id;
+    for (size_t i = 0; i < nodes.size(); ++i) by_id[nodes[i].first.behavior_id] = i;
+    std::unordered_set<int> used;
+    std::vector<int> queue = {root_id};
+    while (!queue.empty()) {
+        const int id = queue.back();
+        queue.pop_back();
+        if (!by_id.count(id) || !used.insert(id).second) continue;
+        const auto& [bt, params] = nodes[by_id[id]];
+        for (const auto& p : params)
+            if (param_ref(bt.template_id, p.parameter_id) == ParamRef::Child) queue.push_back(static_cast<int>(p.value));
+    }
+    std::erase_if(nodes, [&](const auto& n) { return !used.count(n.first.behavior_id); });
+
+    SqliteDb db = open_for_writing(db_path);
+    return insert_copies(data, db.get(), std::move(nodes)).at(root_id);
 }
 
 // ---------------------------------------------------------------------------
@@ -775,22 +824,8 @@ CdClientData load_cdclient(const std::string& path) {
 static std::string find_schema_path() {
     namespace fs = std::filesystem;
     fs::path exe_dir;
-
-#ifdef __APPLE__
-    // macOS: use _NSGetExecutablePath
-    char buf[4096];
-    uint32_t size = sizeof(buf);
-    if (_NSGetExecutablePath(buf, &size) == 0) {
-        std::error_code ec;
-        exe_dir = fs::canonical(buf, ec).parent_path();
-    }
-#else
-    // Linux: /proc/self/exe
-    exe_dir = fs::path("/proc/self/exe").parent_path();
-    std::error_code ec;
-    auto resolved = fs::read_symlink("/proc/self/exe", ec);
-    if (!ec) exe_dir = resolved.parent_path();
-#endif
+    if (QCoreApplication::instance())
+        exe_dir = fs::path(QCoreApplication::applicationDirPath().toStdU16String());
 
     auto candidate = exe_dir / "behavior_schema.json";
     if (fs::exists(candidate)) return candidate.string();
@@ -808,8 +843,8 @@ static std::string find_schema_path() {
 struct BehaviorSchema {
     std::unordered_map<std::string, std::vector<ParamDef>> params;
     std::unordered_map<std::string, std::vector<DynamicParamDef>> dynamic;
+    std::unordered_map<int, std::string> names;         // template_id -> behavior name
     std::vector<std::pair<int, std::string>> back_refs; // template_id, param_name
-    mutable std::unordered_set<std::string> behavior_ref_cache; // lazily built
     bool loaded = false;
 };
 
@@ -828,26 +863,23 @@ static BehaviorSchema& schema() {
         }
     }
 
-    // Fall back to embedded schema if file not found
-    if (json_text.empty()) {
-        json_text.assign(EMBEDDED_BEHAVIOR_SCHEMA, EMBEDDED_BEHAVIOR_SCHEMA_LEN);
-        // Show warning (deferred to avoid calling Qt before QApplication exists)
-        static bool warned = false;
-        if (!warned) {
-            warned = true;
-            QTimer::singleShot(0, []() {
-                QMessageBox::warning(nullptr, "Schema Not Found",
-                    "behavior_schema.json not found next to the executable.\n\n"
-                    "Falling back to the built-in default schema.\n"
-                    "To use a custom schema, place behavior_schema.json\n"
-                    "in the same directory as the skill_editor executable.");
-            });
-        }
+    // Cloning and editing depend on the schema to tell references from numbers, so a file
+    // that is missing or broken is replaced by the built-in one, never by an empty one.
+    auto j = nlohmann::json::parse(json_text, nullptr, false);
+    if (!j.is_object() || !j.contains("behaviors")) {
+        const QString why = json_text.empty() ? "behavior_schema.json was not found next to the program."
+                                              : "behavior_schema.json could not be read: it is not valid.";
+        j = nlohmann::json::parse(EMBEDDED_BEHAVIOR_SCHEMA,
+                                  EMBEDDED_BEHAVIOR_SCHEMA + EMBEDDED_BEHAVIOR_SCHEMA_LEN);
+        // Deferred: Qt must not be asked for a window before QApplication exists.
+        QTimer::singleShot(0, [why]() {
+            QMessageBox::warning(nullptr, "Behavior Schema", why +
+                "\n\nUsing the built-in schema. To use your own, put behavior_schema.json\n"
+                "in the same folder as the skill_editor program.");
+        });
     }
 
-    try {
-        auto j = nlohmann::json::parse(json_text);
-
+    {
         // behaviors — param entries can be:
         //   {"name": "...", "type": "..."}                    — static param
         //   {"name": "...", "type": "...", "back_ref": true}  — back-reference param
@@ -881,40 +913,44 @@ static BehaviorSchema& schema() {
                 }
             }
 
+            s.names[template_id] = name;
             s.params[name] = std::move(params);
             if (!dyn.empty())
                 s.dynamic[name] = std::move(dyn);
         }
-    } catch (const std::exception&) {
-        // Schema load failed — continue with empty schema
     }
 
     return s;
 }
 
-bool is_behavior_ref_param(const std::string& name) {
+// Whether the client would take `name` for one of the numbered parameters: it looks for the
+// prefix, so "behavior 1", "behavior1" and plain "behavior" all count.
+static bool matches_prefix(const std::string& name, const std::string& prefix) {
+    const size_t len = prefix.find_last_not_of(' ') + 1;
+    if (name.compare(0, len, prefix, 0, len) != 0) return false;
+    return std::all_of(name.begin() + static_cast<std::ptrdiff_t>(len), name.end(), [](unsigned char c) {
+        return c == ' ' || c == '_' || (c >= '0' && c <= '9');
+    });
+}
+
+std::string param_type(int template_id, const std::string& param_name) {
     const auto& s = schema();
-
-    // Check all static schema params for type "behavior"
-    if (s.behavior_ref_cache.empty()) {
-        // Build cache on first call
-        for (const auto& [bname, params] : s.params)
-            for (const auto& pd : params)
-                if (pd.type == "behavior")
-                    const_cast<std::unordered_set<std::string>&>(s.behavior_ref_cache)
-                        .insert(pd.name);
-    }
-    if (s.behavior_ref_cache.count(name)) return true;
-
-    // Check dynamic param group members of type "behavior"
-    for (const auto& [bname, dyn_list] : s.dynamic)
-        for (const auto& dd : dyn_list)
+    auto nit = s.names.find(template_id);
+    if (nit == s.names.end()) return {};
+    for (const auto& pd : s.params.at(nit->second))
+        if (pd.name == param_name) return pd.type;
+    auto dit = s.dynamic.find(nit->second);
+    if (dit != s.dynamic.end())
+        for (const auto& dd : dit->second)
             for (const auto& m : dd.members)
-                if (m.type == "behavior" && name.size() > m.prefix.size() &&
-                    name.substr(0, m.prefix.size()) == m.prefix)
-                    return true;
+                if (matches_prefix(param_name, m.prefix)) return m.type;
+    return {};
+}
 
-    return false;
+ParamRef param_ref(int template_id, const std::string& param_name) {
+    for (const auto& [tid, pname] : schema().back_refs)
+        if (tid == template_id && pname == param_name) return ParamRef::Back;
+    return param_type(template_id, param_name) == "behavior" ? ParamRef::Child : ParamRef::None;
 }
 
 // Schema accessors — delegate to the JSON-loaded schema singleton.
@@ -933,13 +969,6 @@ const std::vector<DynamicParamDef>& get_behavior_dynamic_params(const std::strin
     return it != s.dynamic.end() ? it->second : empty;
 }
 
-bool is_back_ref_param(const std::string& param_name, int template_id) {
-    const auto& s = schema();
-    for (const auto& [tid, pname] : s.back_refs)
-        if (tid == template_id && pname == param_name) return true;
-    return false;
-}
-
 // ---------------------------------------------------------------------------
 
 int CdClientData::skill_ref_count(int behavior_id) const {
@@ -955,7 +984,7 @@ int CdClientData::behavior_ref_count(int behavior_id) const {
         // Count once per parent behavior, not once per parameter
         for (const auto& p : pvec) {
             if (static_cast<int>(p.value) == behavior_id &&
-                is_behavior_ref_param(p.parameter_id)) {
+                ref_kind(p) != ParamRef::None) {
                 ++count;
                 break; // only count this parent once
             }
@@ -971,11 +1000,7 @@ int CdClientData::behavior_ref_count(int behavior_id) const {
 void save_parameter(CdClientData& data, const std::string& db_path,
                     int behavior_id, const std::string& parameter_id, double value) {
     // Update SQLite
-    sqlite3* raw_db = nullptr;
-    if (sqlite3_open(db_path.c_str(), &raw_db) != SQLITE_OK) {
-        throw std::runtime_error("Cannot open database for writing");
-    }
-    SqliteDb db(raw_db);
+    SqliteDb db = open_for_writing(db_path);
 
     // Upsert: try UPDATE first, INSERT if no rows affected
     {
@@ -984,7 +1009,7 @@ void save_parameter(CdClientData& data, const std::string& db_path,
         sqlite3_bind_double(stmt.get(), 1, value);
         sqlite3_bind_int(stmt.get(), 2, behavior_id);
         sqlite3_bind_text(stmt.get(), 3, parameter_id.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_step(stmt.get());
+        run(db.get(), stmt.get());
 
         if (sqlite3_changes(db.get()) == 0) {
             auto ins = prepare(db.get(),
@@ -992,7 +1017,7 @@ void save_parameter(CdClientData& data, const std::string& db_path,
             sqlite3_bind_int(ins.get(), 1, behavior_id);
             sqlite3_bind_text(ins.get(), 2, parameter_id.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_double(ins.get(), 3, value);
-            sqlite3_step(ins.get());
+            run(db.get(), ins.get());
         }
     }
 
@@ -1021,22 +1046,23 @@ void save_parameter(CdClientData& data, const std::string& db_path,
 
 void save_effect(CdClientData& data, const std::string& db_path,
                  int behavior_id, int effect_id, const std::string& effect_handle) {
-    sqlite3* raw_db = nullptr;
-    if (sqlite3_open(db_path.c_str(), &raw_db) != SQLITE_OK) {
-        throw std::runtime_error("Cannot open database for writing");
-    }
-    SqliteDb db(raw_db);
+    SqliteDb db = open_for_writing(db_path);
 
     auto stmt = prepare(db.get(),
         "UPDATE BehaviorTemplate SET effectID = ?, effectHandle = ? WHERE behaviorID = ?");
     sqlite3_bind_int(stmt.get(), 1, effect_id);
-    sqlite3_bind_text(stmt.get(), 2, effect_handle.c_str(), -1, SQLITE_TRANSIENT);
+    // An empty handle that was NULL stays NULL.
+    auto bit = data.behaviors.find(behavior_id);
+    const bool null_handle = effect_handle.empty() && bit != data.behaviors.end() && bit->second.effect_handle.empty() &&
+                             bit->second.null_handle;
+    if (!null_handle)
+        sqlite3_bind_text(stmt.get(), 2, effect_handle.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(stmt.get(), 3, behavior_id);
-    sqlite3_step(stmt.get());
+    run(db.get(), stmt.get());
 
     // Update in-memory data
-    auto bit = data.behaviors.find(behavior_id);
     if (bit != data.behaviors.end()) {
+        bit->second.null_handle = null_handle;
         bit->second.effect_id = effect_id;
         bit->second.effect_handle = effect_handle;
     }

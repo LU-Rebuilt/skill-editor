@@ -215,7 +215,8 @@
       "template_id": 24,
       "params": [
         {"name": "action", "type": "behavior"},
-        {"name": "faction_list", "type": "int"}
+        {"name": "faction_list", "type": "int"},
+        {"prefix": "faction_list", "type": "int"}
       ]
     },
     "Duration": {
@@ -230,7 +231,7 @@
     "End": {
       "template_id": 46,
       "params": [
-        {"name": "start_action", "type": "int", "back_ref": true},
+        {"name": "start_action", "type": "behavior", "back_ref": true},
         {"name": "use_target", "type": "bool"}
       ]
     },
@@ -326,11 +327,11 @@
     "Knockback": {
       "template_id": 17,
       "params": [
-        {"name": "angle", "type": "int"},
+        {"name": "angle", "type": "float"},
         {"name": "caster", "type": "bool"},
         {"name": "ignore_self", "type": "bool"},
         {"name": "relative", "type": "bool"},
-        {"name": "strength", "type": "int"},
+        {"name": "strength", "type": "float"},
         {"name": "time_ms", "type": "int"}
       ]
     },
@@ -531,6 +532,7 @@
         {"name": "action_true", "type": "behavior"},
         {"name": "distance", "type": "float"},
         {"name": "faction", "type": "int"},
+        {"prefix": "faction", "type": "int"},
         {"name": "imagination", "type": "int"},
         {"name": "isEnemyFaction", "type": "bool"},
         {"name": "target_has_buff", "type": "int"}

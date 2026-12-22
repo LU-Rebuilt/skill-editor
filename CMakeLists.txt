@@ -78,3 +78,19 @@ file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/embedded_schema.h
     "inline const size_t EMBEDDED_BEHAVIOR_SCHEMA_LEN = ${SCHEMA_BYTE_LEN};\n"
 )
 target_include_directories(skill_editor PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+
+option(SKILL_EDITOR_BUILD_TESTS "Build the tests" OFF)
+if(SKILL_EDITOR_BUILD_TESTS)
+    enable_testing()
+    add_executable(skill_editor_tests
+        tests/skill_editor_tests.cpp
+        src/db_source.cpp src/undo_commands.cpp src/undo_commands.h
+        src/param_delegate.cpp src/param_delegate.h
+    )
+    target_link_libraries(skill_editor_tests PRIVATE
+        Qt6::Widgets SQLite::SQLite3 nlohmann_json::nlohmann_json
+    )
+    target_include_directories(skill_editor_tests PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME skill_editor_tests COMMAND skill_editor_tests)
+    set_tests_properties(skill_editor_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()

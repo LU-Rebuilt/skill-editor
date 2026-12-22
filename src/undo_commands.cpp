@@ -1,40 +1,15 @@
 #include "undo_commands.h"
 
-#include <sqlite3.h>
 #include <unordered_set>
 
 namespace skill_editor {
 
-// Helper: collect all behavior IDs in a skill's tree via BFS.
-static std::unordered_set<int> collect_tree(const CdClientData& data, int skill_id) {
-    int root_id = 0;
-    for (const auto& s : data.skills)
-        if (s.skill_id == skill_id) { root_id = s.behavior_id; break; }
-    std::unordered_set<int> in_tree;
-    if (root_id == 0) return in_tree;
-    std::vector<int> queue = {root_id};
-    while (!queue.empty()) {
-        int bid = queue.back(); queue.pop_back();
-        if (!in_tree.insert(bid).second) continue;
-        auto pit = data.params.find(bid);
-        if (pit == data.params.end()) continue;
-        for (const auto& p : pit->second) {
-            int ref = static_cast<int>(p.value);
-            if (ref > 0 && data.behaviors.count(ref) && is_behavior_ref_param(p.parameter_id))
-                queue.push_back(ref);
-        }
-    }
-    return in_tree;
-}
-
-// Helper: snapshot all behaviors created by a clone/template operation.
-// Call after clone_subtree or load_template to capture what was created.
+// Helper: snapshot a behavior and everything it casts, right after they were created.
 static void snapshot_created(const CdClientData& data, int root_id,
                              std::vector<BehaviorTemplate>& out_behaviors,
                              std::unordered_map<int, std::vector<BehaviorParameter>>& out_params) {
     out_behaviors.clear();
     out_params.clear();
-    // BFS from root_id to collect all nodes in the cloned tree
     std::vector<int> queue = {root_id};
     std::unordered_set<int> visited;
     while (!queue.empty()) {
@@ -44,33 +19,17 @@ static void snapshot_created(const CdClientData& data, int root_id,
         if (bit == data.behaviors.end()) continue;
         out_behaviors.push_back(bit->second);
         auto pit = data.params.find(bid);
-        if (pit != data.params.end()) {
-            out_params[bid] = pit->second;
-            for (const auto& p : pit->second) {
-                int ref = static_cast<int>(p.value);
-                if (ref > 0 && data.behaviors.count(ref) && is_behavior_ref_param(p.parameter_id))
-                    queue.push_back(ref);
-            }
-        }
+        if (pit != data.params.end()) out_params[bid] = pit->second;
+        for (const auto& [name, child] : data.child_behaviors(bid)) queue.push_back(child);
     }
 }
 
 // Helper: delete all behaviors in a snapshot from DB + in-memory.
 static void delete_snapshot(CdClientData& data, const std::string& db_path,
                             const std::vector<BehaviorTemplate>& behaviors) {
-    for (const auto& bt : behaviors)
-        delete_behavior(data, db_path, bt.behavior_id);
-}
-
-// Helper: re-insert all behaviors + params from a snapshot.
-static void reinsert_snapshot(CdClientData& data, const std::string& db_path,
-                              const std::vector<BehaviorTemplate>& behaviors,
-                              const std::unordered_map<int, std::vector<BehaviorParameter>>& params) {
-    for (const auto& bt : behaviors)
-        insert_behavior_raw(data, db_path, bt);
-    for (const auto& [bid, pvec] : params)
-        for (const auto& bp : pvec)
-            insert_parameter_raw(data, db_path, bp);
+    std::vector<int> ids;
+    for (const auto& bt : behaviors) ids.push_back(bt.behavior_id);
+    delete_behaviors(data, db_path, ids);
 }
 
 // ===========================================================================
@@ -187,12 +146,12 @@ void CreateSkillCommand::redo() {
             if (s.skill_id == created_id_) { snapshot_ = s; break; }
         return;
     }
-    insert_skill_raw(data_, db_path_, snapshot_);
+    insert_skill_rows(data_, db_path_, snapshot_, rows_);
     if (refresh_) refresh_(0);
 }
 
 void CreateSkillCommand::undo() {
-    delete_skill(data_, db_path_, created_id_);
+    rows_ = delete_skill(data_, db_path_, created_id_);
     if (refresh_) refresh_(0);
 }
 
@@ -221,9 +180,9 @@ void DeleteBehaviorCommand::redo() {
 }
 
 void DeleteBehaviorCommand::undo() {
-    insert_behavior_raw(data_, db_path_, bt_snapshot_);
-    for (const auto& bp : params_snapshot_)
-        insert_parameter_raw(data_, db_path_, bp);
+    std::unordered_map<int, std::vector<BehaviorParameter>> params;
+    if (!params_snapshot_.empty()) params[behavior_id_] = params_snapshot_;
+    insert_behaviors(data_, db_path_, {bt_snapshot_}, params);
     if (refresh_) refresh_(behavior_id_);
 }
 
@@ -244,12 +203,12 @@ void DeleteSkillCommand::redo() {
         for (const auto& s : data_.skills)
             if (s.skill_id == skill_id_) { snapshot_ = s; break; }
     }
-    delete_skill(data_, db_path_, skill_id_);
+    rows_ = delete_skill(data_, db_path_, skill_id_);
     if (refresh_) refresh_(0);
 }
 
 void DeleteSkillCommand::undo() {
-    insert_skill_raw(data_, db_path_, snapshot_);
+    insert_skill_rows(data_, db_path_, snapshot_, rows_);
     if (refresh_) refresh_(0);
 }
 
@@ -271,7 +230,7 @@ void CloneSubtreeCommand::redo() {
         snapshot_created(data_, cloned_root_id_, created_behaviors_, created_params_);
         return;
     }
-    reinsert_snapshot(data_, db_path_, created_behaviors_, created_params_);
+    insert_behaviors(data_, db_path_, created_behaviors_, created_params_);
     if (refresh_) refresh_(cloned_root_id_);
 }
 
@@ -305,13 +264,13 @@ void CloneSkillCommand::redo() {
         snapshot_created(data_, cloned_root_id_, created_behaviors_, created_params_);
         return;
     }
-    reinsert_snapshot(data_, db_path_, created_behaviors_, created_params_);
-    insert_skill_raw(data_, db_path_, skill_snapshot_);
+    insert_behaviors(data_, db_path_, created_behaviors_, created_params_);
+    insert_skill_rows(data_, db_path_, skill_snapshot_, rows_);
     if (refresh_) refresh_(0);
 }
 
 void CloneSkillCommand::undo() {
-    delete_skill(data_, db_path_, created_skill_id_);
+    rows_ = delete_skill(data_, db_path_, created_skill_id_);
     delete_snapshot(data_, db_path_, created_behaviors_);
     if (refresh_) refresh_(0);
 }
@@ -334,7 +293,7 @@ void LoadTemplateCommand::redo() {
         snapshot_created(data_, created_root_id_, created_behaviors_, created_params_);
         return;
     }
-    reinsert_snapshot(data_, db_path_, created_behaviors_, created_params_);
+    insert_behaviors(data_, db_path_, created_behaviors_, created_params_);
     if (refresh_) refresh_(created_root_id_);
 }
 
@@ -344,248 +303,73 @@ void LoadTemplateCommand::undo() {
 }
 
 // ===========================================================================
-// 10. CowParameterEditCommand
+// 10. CowEditCommand
 // ===========================================================================
 
-CowParameterEditCommand::CowParameterEditCommand(
+CowEditCommand::CowEditCommand(
     CdClientData& data, const std::string& db_path,
-    int skill_id, int original_behavior_id,
-    const std::string& param_id, double new_value,
+    int skill_id, int behavior_id, const QString& what,
+    std::vector<ParamEdit> params, std::optional<EffectEdit> effect,
     RefreshCallback refresh)
-    : QUndoCommand(QString("Edit %1 (copy-on-write)")
-          .arg(QString::fromStdString(param_id)))
-    , data_(data), db_path_(db_path), skill_id_(skill_id)
-    , original_behavior_id_(original_behavior_id)
-    , param_id_(param_id), new_value_(new_value)
-    , refresh_(refresh) {}
+    : QUndoCommand(QString("%1 (copy-on-write)").arg(what))
+    , data_(data), db_path_(db_path), skill_id_(skill_id), behavior_id_(behavior_id)
+    , params_(std::move(params)), effect_(std::move(effect)), refresh_(refresh) {}
 
-void CowParameterEditCommand::redo() {
-    if (first_redo_) {
-        first_redo_ = false;
-
-        // Capture old param value
-        old_param_value_ = 0;
-        auto pit = data_.params.find(original_behavior_id_);
-        if (pit != data_.params.end())
-            for (const auto& p : pit->second)
-                if (p.parameter_id == param_id_) { old_param_value_ = p.value; break; }
-
-        // Save old skill root
-        old_skill_root_ = 0;
-        for (const auto& s : data_.skills)
-            if (s.skill_id == skill_id_) { old_skill_root_ = s.behavior_id; break; }
-
-        // Clone subtree
-        cloned_root_id_ = clone_subtree(data_, db_path_, original_behavior_id_);
-        snapshot_created(data_, cloned_root_id_, created_behaviors_, created_params_);
-
-        // Capture tree before rewire to track changes
-        auto in_tree = collect_tree(data_, skill_id_);
-
-        // Rewire: update skill root if needed
-        for (auto& s : data_.skills) {
-            if (s.skill_id == skill_id_ && s.behavior_id == original_behavior_id_) {
-                s.behavior_id = cloned_root_id_;
-                // DB update
-                sqlite3* raw = nullptr;
-                sqlite3_open(db_path_.c_str(), &raw);
-                std::string sql = "UPDATE SkillBehavior SET behaviorID = " +
-                    std::to_string(cloned_root_id_) + " WHERE skillID = " +
-                    std::to_string(skill_id_);
-                sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr);
-                sqlite3_close(raw);
-                break;
-            }
-        }
-
-        // Rewire parent params in tree
-        rewire_entries_.clear();
-        for (int bid : in_tree) {
-            auto pit2 = data_.params.find(bid);
-            if (pit2 == data_.params.end()) continue;
-            for (auto& p : pit2->second) {
-                if (static_cast<int>(p.value) == original_behavior_id_ &&
-                    is_behavior_ref_param(p.parameter_id)) {
-                    rewire_entries_.push_back({bid, p.parameter_id, p.value});
-                    p.value = static_cast<double>(cloned_root_id_);
-                    save_parameter(data_, db_path_, bid, p.parameter_id, p.value);
-                }
-            }
-        }
-
-        // Now save the actual parameter edit on the cloned behavior
-        // Find the cloned equivalent of the original behavior
-        // (if original was the root, cloned_root_id_ IS the equivalent;
-        //  otherwise we need to find the mapping)
-        save_parameter(data_, db_path_, cloned_root_id_, param_id_, new_value_);
+void CowEditCommand::redo() {
+    if (!first_redo_) {
+        insert_behaviors(data_, db_path_, created_behaviors_, created_params_);
+        for (const auto& r : rewired_) save_parameter(data_, db_path_, r.parent_id, r.param_name, r.new_value);
+        if (new_root_) set_skill_root(data_, db_path_, skill_id_, new_root_);
+        if (refresh_) refresh_(edited_id_);
         return;
     }
+    first_redo_ = false;
 
-    // Subsequent redo: re-insert cloned behaviors, rewire, save param
-    reinsert_snapshot(data_, db_path_, created_behaviors_, created_params_);
-    // Rewire skill root
-    if (old_skill_root_ == original_behavior_id_) {
-        for (auto& s : data_.skills) {
-            if (s.skill_id == skill_id_) {
-                s.behavior_id = cloned_root_id_;
-                sqlite3* raw = nullptr;
-                sqlite3_open(db_path_.c_str(), &raw);
-                std::string sql = "UPDATE SkillBehavior SET behaviorID = " +
-                    std::to_string(cloned_root_id_) + " WHERE skillID = " +
-                    std::to_string(skill_id_);
-                sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr);
-                sqlite3_close(raw);
-                break;
-            }
+    const auto tree = data_.skill_tree(skill_id_);
+    for (const auto& s : data_.skills)
+        if (s.skill_id == skill_id_) old_root_ = s.behavior_id;
+    // Nothing shared: copy just this behavior (Force Copy-on-Write).
+    auto roots = plan_edit(data_, skill_id_, behavior_id_).clone;
+    if (roots.empty()) roots.push_back(behavior_id_);
+    const auto copies = clone_behaviors(data_, db_path_, roots);
+    edited_id_ = copies.at(behavior_id_);
+
+    // The rest of this skill now uses the copies. What was copied keeps its old values:
+    // those belong to the other skills.
+    for (int id : tree) {
+        if (copies.count(id)) continue;
+        auto pit = data_.params.find(id);
+        if (pit == data_.params.end()) continue;
+        for (const auto& p : pit->second) {
+            auto it = copies.find(static_cast<int>(p.value));
+            if (it != copies.end() && data_.ref_kind(p) != ParamRef::None)
+                rewired_.push_back({id, p.parameter_id, p.value, static_cast<double>(it->second)});
         }
     }
-    // Rewire parent refs
-    for (const auto& re : rewire_entries_)
-        save_parameter(data_, db_path_, re.parent_id, re.param_name,
-                       static_cast<double>(cloned_root_id_));
-    // Apply param edit
-    save_parameter(data_, db_path_, cloned_root_id_, param_id_, new_value_);
-    if (refresh_) refresh_(cloned_root_id_);
+    for (const auto& r : rewired_) save_parameter(data_, db_path_, r.parent_id, r.param_name, r.new_value);
+    if (auto it = copies.find(old_root_); it != copies.end()) {
+        new_root_ = it->second;
+        set_skill_root(data_, db_path_, skill_id_, new_root_);
+    }
+
+    for (const auto& e : params_) {
+        if (e.value) save_parameter(data_, db_path_, edited_id_, e.name, *e.value);
+        else delete_parameter(data_, db_path_, edited_id_, e.name);
+    }
+    if (effect_) save_effect(data_, db_path_, edited_id_, effect_->id, effect_->handle);
+
+    for (const auto& [old_id, new_id] : copies) {
+        created_behaviors_.push_back(data_.behaviors.at(new_id));
+        auto pit = data_.params.find(new_id);
+        if (pit != data_.params.end()) created_params_[new_id] = pit->second;
+    }
 }
 
-void CowParameterEditCommand::undo() {
-    // Undo param edit (on cloned behavior — will be deleted anyway)
-    // Undo rewires
-    for (const auto& re : rewire_entries_)
-        save_parameter(data_, db_path_, re.parent_id, re.param_name, re.old_value);
-    // Undo skill root rewire
-    if (old_skill_root_ == original_behavior_id_) {
-        for (auto& s : data_.skills) {
-            if (s.skill_id == skill_id_) {
-                s.behavior_id = original_behavior_id_;
-                sqlite3* raw = nullptr;
-                sqlite3_open(db_path_.c_str(), &raw);
-                std::string sql = "UPDATE SkillBehavior SET behaviorID = " +
-                    std::to_string(original_behavior_id_) + " WHERE skillID = " +
-                    std::to_string(skill_id_);
-                sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr);
-                sqlite3_close(raw);
-                break;
-            }
-        }
-    }
-    // Delete all cloned behaviors
+void CowEditCommand::undo() {
+    for (const auto& r : rewired_) save_parameter(data_, db_path_, r.parent_id, r.param_name, r.old_value);
+    if (new_root_) set_skill_root(data_, db_path_, skill_id_, old_root_);
     delete_snapshot(data_, db_path_, created_behaviors_);
-    if (refresh_) refresh_(original_behavior_id_);
-}
-
-// ===========================================================================
-// 11. CowEffectEditCommand
-// ===========================================================================
-
-CowEffectEditCommand::CowEffectEditCommand(
-    CdClientData& data, const std::string& db_path,
-    int skill_id, int original_behavior_id,
-    int new_effect_id, const std::string& new_effect_handle,
-    RefreshCallback refresh)
-    : QUndoCommand(QString("Edit effect (copy-on-write)"))
-    , data_(data), db_path_(db_path), skill_id_(skill_id)
-    , original_behavior_id_(original_behavior_id)
-    , new_effect_id_(new_effect_id), new_effect_handle_(new_effect_handle)
-    , refresh_(refresh) {}
-
-void CowEffectEditCommand::redo() {
-    if (first_redo_) {
-        first_redo_ = false;
-
-        // Capture old effect
-        auto bit = data_.behaviors.find(original_behavior_id_);
-        if (bit != data_.behaviors.end()) {
-            old_effect_id_ = bit->second.effect_id;
-            old_effect_handle_ = bit->second.effect_handle;
-        }
-
-        old_skill_root_ = 0;
-        for (const auto& s : data_.skills)
-            if (s.skill_id == skill_id_) { old_skill_root_ = s.behavior_id; break; }
-
-        cloned_root_id_ = clone_subtree(data_, db_path_, original_behavior_id_);
-        snapshot_created(data_, cloned_root_id_, created_behaviors_, created_params_);
-
-        auto in_tree = collect_tree(data_, skill_id_);
-
-        // Rewire skill root
-        for (auto& s : data_.skills) {
-            if (s.skill_id == skill_id_ && s.behavior_id == original_behavior_id_) {
-                s.behavior_id = cloned_root_id_;
-                sqlite3* raw = nullptr;
-                sqlite3_open(db_path_.c_str(), &raw);
-                std::string sql = "UPDATE SkillBehavior SET behaviorID = " +
-                    std::to_string(cloned_root_id_) + " WHERE skillID = " +
-                    std::to_string(skill_id_);
-                sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr);
-                sqlite3_close(raw);
-                break;
-            }
-        }
-
-        // Rewire parent params
-        rewire_entries_.clear();
-        for (int bid : in_tree) {
-            auto pit = data_.params.find(bid);
-            if (pit == data_.params.end()) continue;
-            for (auto& p : pit->second) {
-                if (static_cast<int>(p.value) == original_behavior_id_ &&
-                    is_behavior_ref_param(p.parameter_id)) {
-                    rewire_entries_.push_back({bid, p.parameter_id, p.value});
-                    p.value = static_cast<double>(cloned_root_id_);
-                    save_parameter(data_, db_path_, bid, p.parameter_id, p.value);
-                }
-            }
-        }
-
-        save_effect(data_, db_path_, cloned_root_id_, new_effect_id_, new_effect_handle_);
-        return;
-    }
-
-    reinsert_snapshot(data_, db_path_, created_behaviors_, created_params_);
-    if (old_skill_root_ == original_behavior_id_) {
-        for (auto& s : data_.skills) {
-            if (s.skill_id == skill_id_) {
-                s.behavior_id = cloned_root_id_;
-                sqlite3* raw = nullptr;
-                sqlite3_open(db_path_.c_str(), &raw);
-                std::string sql = "UPDATE SkillBehavior SET behaviorID = " +
-                    std::to_string(cloned_root_id_) + " WHERE skillID = " +
-                    std::to_string(skill_id_);
-                sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr);
-                sqlite3_close(raw);
-                break;
-            }
-        }
-    }
-    for (const auto& re : rewire_entries_)
-        save_parameter(data_, db_path_, re.parent_id, re.param_name,
-                       static_cast<double>(cloned_root_id_));
-    save_effect(data_, db_path_, cloned_root_id_, new_effect_id_, new_effect_handle_);
-    if (refresh_) refresh_(cloned_root_id_);
-}
-
-void CowEffectEditCommand::undo() {
-    for (const auto& re : rewire_entries_)
-        save_parameter(data_, db_path_, re.parent_id, re.param_name, re.old_value);
-    if (old_skill_root_ == original_behavior_id_) {
-        for (auto& s : data_.skills) {
-            if (s.skill_id == skill_id_) {
-                s.behavior_id = original_behavior_id_;
-                sqlite3* raw = nullptr;
-                sqlite3_open(db_path_.c_str(), &raw);
-                std::string sql = "UPDATE SkillBehavior SET behaviorID = " +
-                    std::to_string(original_behavior_id_) + " WHERE skillID = " +
-                    std::to_string(skill_id_);
-                sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr);
-                sqlite3_close(raw);
-                break;
-            }
-        }
-    }
-    delete_snapshot(data_, db_path_, created_behaviors_);
-    if (refresh_) refresh_(original_behavior_id_);
+    if (refresh_) refresh_(behavior_id_);
 }
 
 // ===========================================================================
@@ -633,7 +417,7 @@ void RemoveDynamicParamCommand::redo() {
     if (first_redo_) {
         first_redo_ = false;
         // Snapshot old values before deleting
-        old_values_.resize(param_names_.size(), 0.0);
+        old_values_.resize(param_names_.size());
         auto pit = data_.params.find(behavior_id_);
         if (pit != data_.params.end()) {
             for (size_t i = 0; i < param_names_.size(); ++i)
@@ -649,10 +433,11 @@ void RemoveDynamicParamCommand::redo() {
 
 void RemoveDynamicParamCommand::undo() {
     for (size_t i = 0; i < param_names_.size(); ++i) {
+        if (!old_values_[i]) continue;  // it was not there
         BehaviorParameter bp;
         bp.behavior_id = behavior_id_;
         bp.parameter_id = param_names_[i];
-        bp.value = i < old_values_.size() ? old_values_[i] : 0.0;
+        bp.value = *old_values_[i];
         insert_parameter_raw(data_, db_path_, bp);
     }
     if (refresh_) refresh_(behavior_id_);
@@ -706,12 +491,12 @@ RemoveObjectSkillCommand::RemoveObjectSkillCommand(
 }
 
 void RemoveObjectSkillCommand::redo() {
-    delete_object_skill(data_, db_path_, snapshot_.object_template, snapshot_.skill_id);
+    rows_ = delete_object_skill(data_, db_path_, snapshot_.object_template, snapshot_.skill_id);
     if (refresh_) refresh_(0);
 }
 
 void RemoveObjectSkillCommand::undo() {
-    insert_object_skill(data_, db_path_, snapshot_);
+    insert_object_skill_rows(data_, db_path_, snapshot_, rows_);
     if (refresh_) refresh_(0);
 }
 

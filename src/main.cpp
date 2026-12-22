@@ -14,10 +14,28 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QMessageBox>
 #include <QSettings>
 
+#include <exception>
+
+// Undo and redo run straight from Qt's menu actions, so a failed write has no other place
+// to be caught.
+class Application : public QApplication {
+public:
+    using QApplication::QApplication;
+    bool notify(QObject* receiver, QEvent* event) override {
+        try {
+            return QApplication::notify(receiver, event);
+        } catch (const std::exception& e) {
+            QMessageBox::warning(nullptr, "Error", e.what());
+            return false;
+        }
+    }
+};
+
 int main(int argc, char* argv[]) {
-    QApplication app(argc, argv);
+    Application app(argc, argv);
     app.setOrganizationName("LU-Rebuilt");
     app.setApplicationName("SkillEditor");
 

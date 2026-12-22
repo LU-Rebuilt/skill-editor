@@ -22,6 +22,23 @@ skill_editor [cdclient.sqlite]
 - Save/load behavior templates as JSON
 - Locale file loading for localized skill names
 
+## Editing Shared Behaviors
+
+Edits are saved to the database right away. Many behaviors are used by more than one skill, directly or through a behavior above them. When you edit one of those, the open skill gets its own copy of the shared part and the edit goes to the copy, so the other skills stay as they are. A behavior that is not part of the open skill can only be edited if nothing else uses it.
+
+Cloning and copying follow the schema: only parameters that name a behavior are pointed at the copies. All other numbers stay as they are, even if a behavior has the same ID.
+
+Italic parameters are in the database but not in the schema for that behavior type. The game most likely ignores them.
+
+## Tests
+
+```
+cmake -S . -B build -DSKILL_EDITOR_BUILD_TESTS=ON
+cmake --build build
+ctest --test-dir build
+build/skill_editor_tests cdclient.sqlite   # also checks every skill of a real database, on a copy
+```
+
 ## Behavior Schema
 
 The editor uses `behavior_schema.json` to define parameter names, types, and dynamic parameter patterns for each behavior template. This drives the node property editor — without a schema, behaviors are shown with raw database fields only.
@@ -53,7 +70,7 @@ To customize the schema, place your own `behavior_schema.json` next to the execu
 **Parameter types:** `float`, `int`, `behavior` (reference to another behavior), `string`
 
 **Special fields:**
-- `back_ref: true` — marks a parameter as a behavior back-reference (shown in the tree graph)
+- `back_ref: true` — the parameter names a behavior elsewhere in the skill, such as the Start an End belongs to (shown as a dashed line in the graph)
 - `prefix` — dynamic parameter: matches any column starting with this prefix
 - `group` — paired dynamic parameters that repeat together
 - Parameters tagged with `[B]` in the schema were confirmed from binary RE and should not be removed

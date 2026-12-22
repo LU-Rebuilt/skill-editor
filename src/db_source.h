@@ -8,6 +8,8 @@
 // Both are read into the same in-memory model: skills, behaviors, parameters, template names.
 
 #include <cstdint>
+#include <unordered_set>
+#include <variant>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -20,12 +22,29 @@ struct BehaviorTemplateName {
     std::string name;
 };
 
+// A database value, and a whole table row with every column the database has. Rows that
+// are deleted or copied go through these, so columns the editor does not show survive.
+using SqlValue = std::variant<std::monostate, int64_t, double, std::string>;
+struct SqlRow {
+    std::vector<std::string> columns;
+    std::vector<SqlValue> values;
+};
+
+// How a parameter's value refers to another behavior.
+enum class ParamRef {
+    None,   // a plain number
+    Child,  // cast as part of this behavior
+    Back,   // names a behavior elsewhere in the skill (End's start_action,
+            // AlterChainDelay's chain_action)
+};
+
 // A behavior node in the tree
 struct BehaviorTemplate {
     int behavior_id = 0;
     int template_id = 0;     // → BehaviorTemplateName
     int effect_id = 0;
     std::string effect_handle;
+    bool null_handle = false;  // effectHandle is NULL in the database, not ""
 };
 
 // A parameter on a behavior node
@@ -72,6 +91,11 @@ struct CdClientData {
     int skill_ref_count(int behavior_id) const;
     // How many other behaviors reference this one (via parameters)?
     int behavior_ref_count(int behavior_id) const;
+
+    // What this parameter refers to, going by the behavior's type and the schema.
+    ParamRef ref_kind(const BehaviorParameter& p) const;
+    // The skill's root and everything it casts.
+    std::unordered_set<int> skill_tree(int skill_id) const;
 };
 
 // Load from SQLite file
@@ -83,9 +107,12 @@ CdClientData load_from_fdb(const std::string& path);
 // Auto-detect format and load
 CdClientData load_cdclient(const std::string& path);
 
-// Returns true if a parameter name refers to another behavior ID (forward child).
-// Based on DarkflameServer GetAction() calls and known "behavior N" patterns.
-bool is_behavior_ref_param(const std::string& param_name);
+// What a parameter of this behavior type refers to. The same name can be a behavior in one
+// type and unused in another, so this always goes by type.
+ParamRef param_ref(int template_id, const std::string& param_name);
+
+// Schema type of a parameter ("int", "float", "bool", "behavior"); empty if not listed.
+std::string param_type(int template_id, const std::string& param_name);
 
 struct ParamDef {
     std::string name;
@@ -113,11 +140,6 @@ const std::vector<ParamDef>& get_behavior_param_schema(const std::string& templa
 // Returns empty vector if the behavior has no dynamic params.
 const std::vector<DynamicParamDef>& get_behavior_dynamic_params(const std::string& template_name);
 
-// Returns true if a parameter is a back-reference (points to an ancestor/sibling,
-// not a forward child). These should be drawn as special edges, not tree branches.
-// Examples: End's "start_action", AlterChainDelay's "chain_action".
-bool is_back_ref_param(const std::string& param_name, int template_id);
-
 // Load skill names from locale.xml (SkillBehavior_<id>_name entries).
 // Returns map of skillID → en_US display name.
 std::unordered_map<int, std::string> load_locale_skill_names(const std::string& locale_xml_path);
@@ -137,19 +159,40 @@ int create_behavior(CdClientData& data, const std::string& db_path, int template
 int create_skill(CdClientData& data, const std::string& db_path, int root_behavior_id,
                  int imagination_cost = 0, double cooldown = 0.0);
 
-// Deep-clone a behavior subtree: copies the behavior and all its child behaviors
-// recursively, assigning new IDs. Returns the new root behaviorID.
+// Copy behaviors and everything they cast, with new IDs. References between copied
+// behaviors point at the copies; every other value stays as it is. Returns old ID -> new ID.
+std::unordered_map<int, int> clone_behaviors(CdClientData& data, const std::string& db_path,
+                                             const std::vector<int>& roots);
+
+// Clone one behavior and everything it casts. Returns the new root behaviorID.
 int clone_subtree(CdClientData& data, const std::string& db_path, int source_behavior_id);
 
 // Clone an entire skill (clones the root behavior subtree + creates new skill entry).
 // Returns new skillID.
 int clone_skill(CdClientData& data, const std::string& db_path, int source_skill_id);
 
+// Delete behaviors with their parameters, and put them back. Each is one saved step.
+void delete_behaviors(CdClientData& data, const std::string& db_path, const std::vector<int>& ids);
+void insert_behaviors(CdClientData& data, const std::string& db_path,
+                      const std::vector<BehaviorTemplate>& behaviors,
+                      const std::unordered_map<int, std::vector<BehaviorParameter>>& params);
+
 // Delete a behavior and all its parameters from the database.
 void delete_behavior(CdClientData& data, const std::string& db_path, int behavior_id);
 
-// Delete a skill from the database.
-void delete_skill(CdClientData& data, const std::string& db_path, int skill_id);
+// What has to be copied before a behavior can be edited without changing other skills.
+struct EditPlan {
+    bool in_skill = false;      // the behavior is part of the skill
+    bool used_elsewhere = false;
+    std::vector<int> clone;     // topmost shared behaviors above it (or itself)
+};
+EditPlan plan_edit(const CdClientData& data, int skill_id, int behavior_id);
+
+// Point a skill at another root behavior.
+void set_skill_root(CdClientData& data, const std::string& db_path, int skill_id, int behavior_id);
+
+// Delete a skill from the database. Returns its complete row(s) for insert_skill_rows.
+std::vector<SqlRow> delete_skill(CdClientData& data, const std::string& db_path, int skill_id);
 
 // --- Raw insert/delete helpers for undo/redo (insert with specific IDs) ---
 
@@ -161,9 +204,9 @@ void insert_behavior_raw(CdClientData& data, const std::string& db_path,
 void insert_parameter_raw(CdClientData& data, const std::string& db_path,
                           const BehaviorParameter& bp);
 
-// Insert a skill with all fields specified (for redo re-insertion).
-void insert_skill_raw(CdClientData& data, const std::string& db_path,
-                      const SkillBehavior& sb);
+// Put back a skill that delete_skill removed.
+void insert_skill_rows(CdClientData& data, const std::string& db_path,
+                       const SkillBehavior& sb, const std::vector<SqlRow>& rows);
 
 // Delete a single parameter from a behavior (not all params).
 void delete_parameter(CdClientData& data, const std::string& db_path,
@@ -173,9 +216,14 @@ void delete_parameter(CdClientData& data, const std::string& db_path,
 void insert_object_skill(CdClientData& data, const std::string& db_path,
                          const ObjectSkill& os);
 
-// Delete an object-skill assignment from the database and in-memory data.
-void delete_object_skill(CdClientData& data, const std::string& db_path,
+// Delete an object-skill assignment from the database and in-memory data. Returns its
+// complete row(s) for insert_object_skill_rows.
+std::vector<SqlRow> delete_object_skill(CdClientData& data, const std::string& db_path,
                          int object_template, int skill_id);
+
+// Put back an assignment that delete_object_skill removed.
+void insert_object_skill_rows(CdClientData& data, const std::string& db_path,
+                              const ObjectSkill& os, const std::vector<SqlRow>& rows);
 
 // Update the castOnType for an object-skill assignment.
 void update_object_skill_cast_type(CdClientData& data, const std::string& db_path,

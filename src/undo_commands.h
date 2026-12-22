@@ -7,6 +7,7 @@
 #include "db_source.h"
 
 #include <QUndoCommand>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -107,6 +108,7 @@ private:
     double cooldown_;
     int created_id_ = 0;
     SkillBehavior snapshot_;
+    std::vector<SqlRow> rows_;  // the complete deleted row
     RefreshCallback refresh_;
     bool first_redo_ = true;
 };
@@ -146,6 +148,7 @@ private:
     std::string db_path_;
     int skill_id_;
     SkillBehavior snapshot_;
+    std::vector<SqlRow> rows_;  // the complete deleted row
     RefreshCallback refresh_;
     bool first_redo_ = true;
 };
@@ -190,6 +193,7 @@ private:
     int created_skill_id_ = 0;
     int cloned_root_id_ = 0;
     SkillBehavior skill_snapshot_;
+    std::vector<SqlRow> rows_;  // the complete deleted row
     std::vector<BehaviorTemplate> created_behaviors_;
     std::unordered_map<int, std::vector<BehaviorParameter>> created_params_;
     RefreshCallback refresh_;
@@ -219,79 +223,48 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// 10. CowParameterEditCommand (compound: COW clone + rewire + param edit)
+// 10. CowEditCommand: edit a behavior that other skills use too. This skill gets its own
+//     copy of the shared part, and the edit goes to the copy.
 // ---------------------------------------------------------------------------
-class CowParameterEditCommand : public QUndoCommand {
+class CowEditCommand : public QUndoCommand {
 public:
-    CowParameterEditCommand(CdClientData& data, const std::string& db_path,
-                            int skill_id, int original_behavior_id,
-                            const std::string& param_id, double new_value,
-                            RefreshCallback refresh);
+    struct ParamEdit {
+        std::string name;
+        std::optional<double> value;  // empty: remove the parameter
+    };
+    struct EffectEdit {
+        int id = 0;
+        std::string handle;
+    };
+
+    CowEditCommand(CdClientData& data, const std::string& db_path,
+                   int skill_id, int behavior_id, const QString& what,
+                   std::vector<ParamEdit> params, std::optional<EffectEdit> effect,
+                   RefreshCallback refresh);
     void redo() override;
     void undo() override;
-    int cloned_root_id() const { return cloned_root_id_; }
+    int edited_id() const { return edited_id_; }  // the copy that was edited
 
 private:
+    struct Rewired {
+        int parent_id;
+        std::string param_name;
+        double old_value, new_value;
+    };
+
     CdClientData& data_;
     std::string db_path_;
     int skill_id_;
-    int original_behavior_id_;
-    std::string param_id_;
-    double new_value_;
-    double old_param_value_;
+    int behavior_id_;
+    std::vector<ParamEdit> params_;
+    std::optional<EffectEdit> effect_;
 
-    // COW clone data
-    int cloned_root_id_ = 0;
+    int edited_id_ = 0;
+    int old_root_ = 0;
+    int new_root_ = 0;  // 0: the skill's root was not copied
     std::vector<BehaviorTemplate> created_behaviors_;
     std::unordered_map<int, std::vector<BehaviorParameter>> created_params_;
-
-    // Rewire data: stores (parent_behavior_id, param_name, old_value) for each rewired ref
-    struct RewireEntry {
-        int parent_id;
-        std::string param_name;
-        double old_value;
-    };
-    std::vector<RewireEntry> rewire_entries_;
-    int old_skill_root_ = 0; // if skill root was rewired
-
-    RefreshCallback refresh_;
-    bool first_redo_ = true;
-};
-
-// ---------------------------------------------------------------------------
-// 11. CowEffectEditCommand (compound: COW clone + rewire + effect edit)
-// ---------------------------------------------------------------------------
-class CowEffectEditCommand : public QUndoCommand {
-public:
-    CowEffectEditCommand(CdClientData& data, const std::string& db_path,
-                         int skill_id, int original_behavior_id,
-                         int new_effect_id, const std::string& new_effect_handle,
-                         RefreshCallback refresh);
-    void redo() override;
-    void undo() override;
-    int cloned_root_id() const { return cloned_root_id_; }
-
-private:
-    CdClientData& data_;
-    std::string db_path_;
-    int skill_id_;
-    int original_behavior_id_;
-    int new_effect_id_;
-    std::string new_effect_handle_;
-    int old_effect_id_;
-    std::string old_effect_handle_;
-
-    int cloned_root_id_ = 0;
-    std::vector<BehaviorTemplate> created_behaviors_;
-    std::unordered_map<int, std::vector<BehaviorParameter>> created_params_;
-
-    struct RewireEntry {
-        int parent_id;
-        std::string param_name;
-        double old_value;
-    };
-    std::vector<RewireEntry> rewire_entries_;
-    int old_skill_root_ = 0;
+    std::vector<Rewired> rewired_;
 
     RefreshCallback refresh_;
     bool first_redo_ = true;
@@ -335,7 +308,7 @@ private:
     std::string db_path_;
     int behavior_id_;
     std::vector<std::string> param_names_;
-    std::vector<double> old_values_;
+    std::vector<std::optional<double>> old_values_;
     RefreshCallback refresh_;
     bool first_redo_ = true;
 };
@@ -374,6 +347,7 @@ private:
     CdClientData& data_;
     std::string db_path_;
     ObjectSkill snapshot_;
+    std::vector<SqlRow> rows_;  // the complete deleted row
     RefreshCallback refresh_;
     bool first_redo_ = true;
 };

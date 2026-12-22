@@ -5,6 +5,8 @@
 
 #include <QMenuBar>
 #include <QMessageBox>
+#include <optional>
+#include <QTimer>
 #include <QStatusBar>
 #include <QVBoxLayout>
 #include <QLabel>
@@ -20,61 +22,6 @@
 
 namespace skill_editor {
 
-// Collect all behavior IDs reachable from a skill's root via BFS.
-static std::unordered_set<int> collect_tree_behaviors(
-        const CdClientData& data, int skill_id) {
-    int root_id = 0;
-    for (const auto& s : data.skills)
-        if (s.skill_id == skill_id) { root_id = s.behavior_id; break; }
-
-    std::unordered_set<int> in_tree;
-    if (root_id == 0) return in_tree;
-
-    std::vector<int> queue = {root_id};
-    while (!queue.empty()) {
-        int bid = queue.back();
-        queue.pop_back();
-        if (!in_tree.insert(bid).second) continue;
-        auto pit = data.params.find(bid);
-        if (pit == data.params.end()) continue;
-        for (const auto& p : pit->second) {
-            int ref = static_cast<int>(p.value);
-            if (ref > 0 && data.behaviors.count(ref) &&
-                is_behavior_ref_param(p.parameter_id))
-                queue.push_back(ref);
-        }
-    }
-    return in_tree;
-}
-
-// Check whether a behavior has any references outside the current skill tree.
-// Returns true if COW is needed (i.e., external references exist).
-static bool needs_cow(const CdClientData& data, int skill_id, int behavior_id) {
-    auto in_tree = collect_tree_behaviors(data, skill_id);
-
-    // Count skill roots that reference this behavior
-    for (const auto& s : data.skills) {
-        if (s.behavior_id == behavior_id && s.skill_id != skill_id)
-            return true; // another skill uses this as root
-    }
-
-    // Count parent behavior params that reference this behavior
-    for (const auto& [bid, pvec] : data.params) {
-        for (const auto& p : pvec) {
-            if (static_cast<int>(p.value) == behavior_id &&
-                is_behavior_ref_param(p.parameter_id) &&
-                !in_tree.count(bid)) {
-                return true; // a behavior outside this tree references it
-            }
-        }
-    }
-
-    return false;
-}
-
-// After a COW clone, rewire the current skill tree so old_id references
-// become new_id. Updates skill root if applicable, and any parent behavior
-// parameters in the tree that pointed to old_id.
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setWindowTitle("LU Skill Editor");
     resize(1400, 800);
@@ -148,11 +95,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             "<ul>"
             "<li><b>Double-click a value</b> — Edit it (saves to DB immediately)</li>"
             "<li><b>Ctrl+click a blue behavior value</b> — Navigate to that behavior</li>"
-            "<li><b>bool params</b> — Dropdown: 0 (false) / 1 (true)</li>"
+            "<li><b>bool params</b> — Dropdown: 0 (false) / 1 (true); another stored number is kept unless you change it</li>"
             "<li><b>behavior params</b> — Enter a behavior ID number</li>"
-            "<li><b>Copy-on-write</b> — If a behavior is referenced outside the current skill tree, "
-            "editing it will clone it first so the original is preserved. If all references are "
-            "within the current tree, edits are applied directly.</li>"
+            "<li><b>Copy-on-write</b> — If another skill uses the behavior too, directly or through a "
+            "behavior above it, this skill gets its own copy of the shared part and the edit goes "
+            "there. Other skills stay as they are.</li>"
             "<li><b>View stays in place</b> — Editing a parameter preserves your current zoom and pan</li>"
             "</ul>"
             "<h3>Right-click Menus</h3>"
@@ -416,17 +363,39 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     // Refresh callback for undo commands
     auto refresh_cb = [this](int sel_beh) { refresh_ui(sel_beh); };
 
+    // Whether an edit must go to a copy because other skills use the behavior too.
+    auto needs_copy = [this](int behavior_id) {
+        const EditPlan plan = plan_edit(data_, current_skill_id_, behavior_id);
+        if (!plan.in_skill && plan.used_elsewhere)
+            throw std::runtime_error("Behavior " + std::to_string(behavior_id) +
+                " is not part of the open skill, so the change would affect other skills.\n"
+                "Open a skill that uses it to edit it.");
+        return plan.in_skill && (force_cow_ || !plan.clone.empty());
+    };
+    auto cow_edit = [this, refresh_cb](int behavior_id, const QString& what,
+                                       std::vector<CowEditCommand::ParamEdit> params,
+                                       std::optional<CowEditCommand::EffectEdit> effect) {
+        auto* cmd = new CowEditCommand(data_, db_path_, current_skill_id_, behavior_id, what,
+                                       std::move(params), std::move(effect), refresh_cb);
+        undo_stack_->push(cmd);
+        // Reload the tree with the copy selected, keeping the view where it is.
+        load_skill(current_skill_id_, cmd->edited_id());
+    };
+    auto edit_failed = [this](int behavior_id, const std::exception& e) {
+        // Show the stored values again instead of the ones that were not saved. Deferred,
+        // because the table is still finishing the edit.
+        QTimer::singleShot(0, this, [this, behavior_id, why = QString(e.what())]() {
+            node_editor_->show_behavior(behavior_id, data_, current_skill_id_);
+            QMessageBox::warning(this, "Not Saved", why);
+        });
+    };
+
     connect(node_editor_, &NodeEditor::parameter_changed,
-            this, [this, refresh_cb](int behavior_id, const QString& param_id, double value) {
+            this, [this, refresh_cb, needs_copy, cow_edit, edit_failed](int behavior_id, const QString& param_id, double value) {
         if (db_path_.empty() || refreshing_) return;
         try {
-            if (force_cow_ || needs_cow(data_, current_skill_id_, behavior_id)) {
-                auto* cmd = new CowParameterEditCommand(
-                    data_, db_path_, current_skill_id_, behavior_id,
-                    param_id.toStdString(), value, refresh_cb);
-                undo_stack_->push(cmd);
-                // Reload tree with cloned behavior selected, preserving view
-                load_skill(current_skill_id_, cmd->cloned_root_id());
+            if (needs_copy(behavior_id)) {
+                cow_edit(behavior_id, "Edit " + param_id, {{param_id.toStdString(), value}}, std::nullopt);
             } else {
                 // Capture old value
                 double old_val = 0;
@@ -450,20 +419,17 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                 refresh_ui(behavior_id);
             }
         } catch (const std::exception& e) {
-            statusBar()->showMessage(QString("Save failed: %1").arg(e.what()));
+            edit_failed(behavior_id, e);
         }
     });
 
     connect(node_editor_, &NodeEditor::effect_changed,
-            this, [this, refresh_cb](int behavior_id, int effect_id, const QString& effect_handle) {
+            this, [this, refresh_cb, needs_copy, cow_edit, edit_failed](int behavior_id, int effect_id, const QString& effect_handle) {
         if (db_path_.empty() || refreshing_) return;
         try {
-            if (force_cow_ || needs_cow(data_, current_skill_id_, behavior_id)) {
-                auto* cmd = new CowEffectEditCommand(
-                    data_, db_path_, current_skill_id_, behavior_id,
-                    effect_id, effect_handle.toStdString(), refresh_cb);
-                undo_stack_->push(cmd);
-                load_skill(current_skill_id_, cmd->cloned_root_id());
+            if (needs_copy(behavior_id)) {
+                cow_edit(behavior_id, "Edit effect", {},
+                         CowEditCommand::EffectEdit{effect_id, effect_handle.toStdString()});
             } else {
                 auto bit = data_.behaviors.find(behavior_id);
                 int old_eid = bit != data_.behaviors.end() ? bit->second.effect_id : 0;
@@ -480,18 +446,25 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                 refresh_ui(behavior_id);
             }
         } catch (const std::exception& e) {
-            statusBar()->showMessage(QString("Save failed: %1").arg(e.what()));
+            edit_failed(behavior_id, e);
         }
     });
 
     // Dynamic param add: creates new group of numbered params with value 0
     connect(node_editor_, &NodeEditor::dynamic_param_add,
-            this, [this, refresh_cb](int behavior_id, const QStringList& param_names,
+            this, [this, refresh_cb, needs_copy, cow_edit, edit_failed](int behavior_id, const QStringList& param_names,
                                      const QStringList& param_types) {
         if (db_path_.empty() || refreshing_) return;
         try {
             std::vector<std::string> names;
             for (const auto& n : param_names) names.push_back(n.toStdString());
+
+            if (needs_copy(behavior_id)) {
+                std::vector<CowEditCommand::ParamEdit> edits;
+                for (const auto& name : names) edits.push_back({name, 0.0});
+                cow_edit(behavior_id, "Add " + param_names.join(", "), std::move(edits), std::nullopt);
+                return;
+            }
 
             // Apply the change
             for (const auto& name : names)
@@ -502,24 +475,31 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             undo_stack_->push(cmd);
             refresh_ui(behavior_id);
         } catch (const std::exception& e) {
-            statusBar()->showMessage(QString("Add param failed: %1").arg(e.what()));
+            edit_failed(behavior_id, e);
         }
     });
 
     // Dynamic param remove: deletes a group of numbered params
     connect(node_editor_, &NodeEditor::dynamic_param_remove,
-            this, [this, refresh_cb](int behavior_id, const QStringList& param_names) {
+            this, [this, refresh_cb, needs_copy, cow_edit, edit_failed](int behavior_id, const QStringList& param_names) {
         if (db_path_.empty() || refreshing_) return;
         try {
             std::vector<std::string> names;
             for (const auto& n : param_names) names.push_back(n.toStdString());
+
+            if (needs_copy(behavior_id)) {
+                std::vector<CowEditCommand::ParamEdit> edits;
+                for (const auto& name : names) edits.push_back({name, std::nullopt});
+                cow_edit(behavior_id, "Remove " + param_names.join(", "), std::move(edits), std::nullopt);
+                return;
+            }
 
             auto* cmd = new RemoveDynamicParamCommand(
                 data_, db_path_, behavior_id, names, refresh_cb);
             undo_stack_->push(cmd);
             refresh_ui(behavior_id);
         } catch (const std::exception& e) {
-            statusBar()->showMessage(QString("Remove param failed: %1").arg(e.what()));
+            edit_failed(behavior_id, e);
         }
     });
 

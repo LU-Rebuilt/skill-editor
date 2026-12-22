@@ -180,29 +180,7 @@ void NodeEditor::show_behavior(int behavior_id, const CdClientData& data, int cu
 
     // Build references info — count tree refs vs total refs
     {
-        // Collect behaviors in current skill tree via BFS
-        std::unordered_set<int> in_tree;
-        if (current_skill_id > 0) {
-            int root_id = 0;
-            for (const auto& s : data.skills)
-                if (s.skill_id == current_skill_id) { root_id = s.behavior_id; break; }
-            if (root_id > 0) {
-                std::vector<int> queue = {root_id};
-                while (!queue.empty()) {
-                    int bid = queue.back();
-                    queue.pop_back();
-                    if (!in_tree.insert(bid).second) continue;
-                    auto pit = data.params.find(bid);
-                    if (pit == data.params.end()) continue;
-                    for (const auto& p : pit->second) {
-                        int ref = static_cast<int>(p.value);
-                        if (ref > 0 && data.behaviors.count(ref) &&
-                            is_behavior_ref_param(p.parameter_id))
-                            queue.push_back(ref);
-                    }
-                }
-            }
-        }
+        const std::unordered_set<int> in_tree = data.skill_tree(current_skill_id);
 
         int tree_refs = 0, total_refs = 0;
         ref_entries_.clear();
@@ -223,7 +201,7 @@ void NodeEditor::show_behavior(int behavior_id, const CdClientData& data, int cu
             QStringList param_names;
             for (const auto& p : pvec) {
                 if (static_cast<int>(p.value) == behavior_id &&
-                    is_behavior_ref_param(p.parameter_id)) {
+                    data.ref_kind(p) != ParamRef::None) {
                     if (!counted) {
                         ++total_refs;
                         if (in_tree.count(bid)) ++tree_refs;
@@ -283,6 +261,7 @@ void NodeEditor::show_behavior(int behavior_id, const CdClientData& data, int cu
         std::string name;
         std::string type;
         bool is_dynamic = false;
+        bool known = true;  // in the schema
     };
     std::vector<ParamEntry> param_list;
     std::unordered_set<std::string> shown;
@@ -324,8 +303,9 @@ void NodeEditor::show_behavior(int behavior_id, const CdClientData& data, int cu
     if (pit != data.params.end()) {
         for (const auto& p : pit->second) {
             if (!shown.count(p.parameter_id)) {
-                std::string ptype = is_behavior_ref_param(p.parameter_id) ? "behavior" : "float";
-                param_list.push_back({p.parameter_id, ptype, false});
+                std::string ptype = param_type(bt.template_id, p.parameter_id);
+                const bool known = !ptype.empty();
+                param_list.push_back({p.parameter_id, known ? ptype : "float", false, known});
             }
         }
     }
@@ -340,6 +320,14 @@ void NodeEditor::show_behavior(int behavior_id, const CdClientData& data, int cu
         name_item->setFlags(name_item->flags() & ~Qt::ItemIsEditable);
         if (entry.is_dynamic)
             name_item->setForeground(QColor(100, 180, 140)); // green tint for dynamic
+
+        if (!entry.known) {
+            QFont font = name_item->font();
+            font.setItalic(true);
+            name_item->setFont(font);
+            name_item->setToolTip("Not in the schema for this behavior type. "
+                                  "The game most likely ignores it.");
+        }
 
         auto* type_item = new QTableWidgetItem(QString::fromStdString(ptype));
         type_item->setFlags(type_item->flags() & ~Qt::ItemIsEditable);

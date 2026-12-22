@@ -301,7 +301,7 @@ void TreeScene::collect_edges(BehaviorNode* node,
                     .arg(QString::fromStdString(node->type_name))
                     .arg(node->behavior_id);
                 for (const auto& p : pit->second) {
-                    if (is_behavior_ref_param(p.parameter_id)) continue;
+                    if (data_->ref_kind(p) != ParamRef::None) continue;
                     QString val;
                     if (p.value == static_cast<int>(p.value))
                         val = QString::number(static_cast<int>(p.value));
@@ -338,8 +338,7 @@ void TreeScene::collect_edges(BehaviorNode* node,
         auto pit = data_->params.find(node->behavior_id);
         if (pit != data_->params.end()) {
             for (const auto& p : pit->second) {
-                if (!is_behavior_ref_param(p.parameter_id)) continue;
-                if (!is_back_ref_param(p.parameter_id, tmpl_id)) continue;
+                if (data_->ref_kind(p) != ParamRef::Back) continue;
                 int target = static_cast<int>(p.value);
                 if (target > 0 && node_items.count(target)) {
                     auto key = std::make_pair(node->behavior_id, target);
