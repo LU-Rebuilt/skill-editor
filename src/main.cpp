@@ -11,9 +11,11 @@
 // If a path is given, loads it immediately. Otherwise use File > Open.
 
 #include "main_window.h"
+#include "appearance.h"
 
 #include <QApplication>
 #include <QFile>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QSettings>
 
@@ -39,7 +41,9 @@ int main(int argc, char* argv[]) {
     app.setOrganizationName("LU-Rebuilt");
     app.setApplicationName("SkillEditor");
 
+    qt_common::applyAppearance();  // before the window is made
     skill_editor::MainWindow window;
+    qt_common::addAppearanceMenu(window.menuBar());
     window.show();
 
     if (argc > 1) {
