@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
-project(skill-editor VERSION 0.1.0 LANGUAGES C CXX DESCRIPTION "LEGO Universe behavior tree skill editor")
+project(skill-editor VERSION 1.1.0 LANGUAGES C CXX DESCRIPTION "LEGO Universe behavior tree skill editor")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
