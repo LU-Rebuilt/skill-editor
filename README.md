@@ -6,6 +6,8 @@ Qt6 graphical editor for LEGO Universe skill behavior trees.
 
 Part of the [LU-Rebuilt](https://github.com/LU-Rebuilt) project.
 
+![The behavior tree of the Pocket Cannon in the skill editor](docs/images/skill-editor.png)
+
 ## Usage
 
 ```
